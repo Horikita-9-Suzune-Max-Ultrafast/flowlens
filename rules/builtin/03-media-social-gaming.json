@@ -1,0 +1,65 @@
+[
+  {
+    "id": "bilibili",
+    "serviceName": "哔哩哔哩视频流",
+    "category": "mediaStreaming",
+    "description": "高清视频分片缓存、直播与弹幕通信",
+    "domainPatterns": ["bilibili.com", "bilivideo.com", "hdslb.com", "biliapi.net"],
+    "processPatterns": ["bilibili.exe"],
+    "isTracker": false
+  },
+  {
+    "id": "youtube",
+    "serviceName": "YouTube 视频流媒体",
+    "category": "mediaStreaming",
+    "description": "视频播放流媒体分片与页面资源",
+    "domainPatterns": ["youtube.com", "googlevideo.com", "ytimg.com"],
+    "processPatterns": [],
+    "isTracker": false
+  },
+  {
+    "id": "netease-music-log",
+    "serviceName": "网易云日志上报",
+    "category": "adsAndTrackers",
+    "description": "网易云音乐客户端行为日志与统计上报",
+    "domainPatterns": ["clientlog3.music.163.com", "clientlog.music.163.com", "mam.netease.com"],
+    "processPatterns": ["cloudmusic.exe"],
+    "isTracker": true
+  },
+  {
+    "id": "netease-music",
+    "serviceName": "网易云音乐流媒体",
+    "category": "mediaStreaming",
+    "description": "在线音乐音频流与封面资源加载",
+    "domainPatterns": ["music.163.com", "music.126.net"],
+    "processPatterns": ["cloudmusic.exe"],
+    "isTracker": false
+  },
+  {
+    "id": "steam",
+    "serviceName": "Steam 游戏分发",
+    "category": "softwareUpdate",
+    "description": "游戏本体下载、创意工坊与云存档同步",
+    "domainPatterns": ["steampowered.com", "steamcontent.com", "steamstatic.com", "steamcommunity.com"],
+    "processPatterns": ["steam.exe", "steamwebhelper.exe"],
+    "isTracker": false
+  },
+  {
+    "id": "wechat",
+    "serviceName": "微信即时通讯",
+    "category": "messagingSocial",
+    "description": "微信消息收发、语音与文件传输",
+    "domainPatterns": ["weixin.qq.com", "wx.qq.com", "wechat.com", "qpic.cn"],
+    "processPatterns": ["wechat.exe", "weixin.exe"],
+    "isTracker": false
+  },
+  {
+    "id": "discord-telegram",
+    "serviceName": "跨国即时通讯",
+    "category": "messagingSocial",
+    "description": "Discord / Telegram 实时消息与语音通道",
+    "domainPatterns": ["discord.com", "discordapp.com", "telegram.org", "t.me"],
+    "processPatterns": ["discord.exe", "telegram.exe"],
+    "isTracker": false
+  }
+]

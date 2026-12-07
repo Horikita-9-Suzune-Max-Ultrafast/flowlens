@@ -1,0 +1,14 @@
+[package]
+name = "flowlens-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+flowlens-proto = { path = "../flowlens-proto" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+uuid.workspace = true

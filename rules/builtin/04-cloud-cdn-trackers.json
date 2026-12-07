@@ -1,0 +1,38 @@
+[
+  {
+    "id": "cloudflare-cdn",
+    "serviceName": "Cloudflare 边缘网络",
+    "category": "webBrowsing",
+    "description": "经由 Cloudflare 全球 CDN 加速的网站与 API",
+    "domainPatterns": ["cloudflare.com", "cloudflare-dns.com", "workers.dev", "pages.dev"],
+    "processPatterns": [],
+    "isTracker": false
+  },
+  {
+    "id": "google-drive-onedrive",
+    "serviceName": "云盘文件同步",
+    "category": "cloudStorage",
+    "description": "Google Drive / OneDrive / iCloud 后台文档同步",
+    "domainPatterns": ["drive.google.com", "googleapis.com", "onedrive.live.com", "sharepoint.com", "icloud.com"],
+    "processPatterns": ["onedrive.exe", "googledrivefs.exe"],
+    "isTracker": false
+  },
+  {
+    "id": "china-cloud-cdn",
+    "serviceName": "国内云服务与 CDN",
+    "category": "webBrowsing",
+    "description": "阿里云 / 腾讯云 / 字节火山边缘内容分发",
+    "domainPatterns": ["aliyuncs.com", "alicdn.com", "myqcloud.com", "byteimg.com", "bdstatic.com"],
+    "processPatterns": [],
+    "isTracker": false
+  },
+  {
+    "id": "common-trackers",
+    "serviceName": "广告与行为追踪",
+    "category": "adsAndTrackers",
+    "description": "第三方广告投放或跨站埋点统计上报",
+    "domainPatterns": ["doubleclick.net", "google-analytics.com", "googlesyndication.com", "sentry.io", "mixpanel.com", "umeng.com"],
+    "processPatterns": [],
+    "isTracker": true
+  }
+]

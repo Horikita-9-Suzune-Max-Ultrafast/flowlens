@@ -1,0 +1,29 @@
+# Rust
+/target/
+/target-headless/
+/apps/desktop/target/
+/dist/
+**/*.rs.bk
+
+# Node / Web
+node_modules/
+apps/web/dist/
+apps/web/.vite/
+*.tsbuildinfo
+
+# Local runtime data & logs
+data/flowlens.db*
+data/logs/*.jsonl
+data/geodb/*.mmdb
+data/launch-elevated.ps1
+data/elevated-server.log
+data/settings.json
+data/firewall-rules.json
+apps/desktop/gen/
+.env
+.env.local
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log

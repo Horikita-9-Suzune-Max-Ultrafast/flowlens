@@ -1,0 +1,47 @@
+[
+  {
+    "id": "github",
+    "serviceName": "GitHub 代码托管",
+    "category": "devAndAi",
+    "description": "代码仓库同步、Release 下载与 API 交互",
+    "domainPatterns": ["github.com", "githubusercontent.com", "githubassets.com", "api.github.com"],
+    "processPatterns": ["git.exe", "gh.exe"],
+    "isTracker": false
+  },
+  {
+    "id": "ai-gemini-google",
+    "serviceName": "Google Gemini AI 服务",
+    "category": "devAndAi",
+    "description": "大模型对话推理与编程助手云端接口",
+    "domainPatterns": ["generativelanguage.googleapis.com", "daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "ai.google.dev"],
+    "processPatterns": ["language_server.exe", "antigravity.exe"],
+    "isTracker": false
+  },
+  {
+    "id": "ai-openai-anthropic",
+    "serviceName": "AI 模型推理接口",
+    "category": "devAndAi",
+    "description": "OpenAI / Anthropic 编程与对话 API 通信",
+    "domainPatterns": ["api.openai.com", "chatgpt.com", "api.anthropic.com", "claude.ai"],
+    "processPatterns": [],
+    "isTracker": false
+  },
+  {
+    "id": "pkg-registries",
+    "serviceName": "开源依赖包镜像",
+    "category": "devAndAi",
+    "description": "npm / Cargo / PyPI / Docker 依赖包拉取",
+    "domainPatterns": ["registry.npmjs.org", "crates.io", "static.crates.io", "pypi.org", "files.pythonhosted.org", "registry-1.docker.io"],
+    "processPatterns": ["cargo.exe", "node.exe", "pnpm.exe", "python.exe", "pip.exe"],
+    "isTracker": false
+  },
+  {
+    "id": "vscode-services",
+    "serviceName": "VS Code 扩展与同步",
+    "category": "devAndAi",
+    "description": "编辑器插件市场下载与配置云同步",
+    "domainPatterns": ["marketplace.visualstudio.com", "vscode.dev", "az764295.vo.msecnd.net"],
+    "processPatterns": ["code.exe"],
+    "isTracker": false
+  }
+]

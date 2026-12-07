@@ -1,0 +1,56 @@
+[
+  {
+    "id": "win-update-dosvc",
+    "serviceName": "Windows 更新分发",
+    "category": "softwareUpdate",
+    "description": "微软系统更新与传递优化后台下载",
+    "domainPatterns": ["windowsupdate.com", "update.microsoft.com", "delivery.mp.microsoft.com", "dl.delivery.mp.microsoft.com"],
+    "processPatterns": ["svchost.exe", "wuauclt.exe", "tiworker.exe", "usocoreworker.exe"],
+    "isTracker": false
+  },
+  {
+    "id": "win-telemetry",
+    "serviceName": "Windows 遥测与诊断",
+    "category": "systemTelemetry",
+    "description": "Windows 系统诊断与体验遥测上报",
+    "domainPatterns": ["vortex.data.microsoft.com", "settings-win.data.microsoft.com", "telemetry.microsoft.com", "events.data.microsoft.com"],
+    "processPatterns": ["svchost.exe", "compattelrunner.exe"],
+    "isTracker": true
+  },
+  {
+    "id": "win-defender",
+    "serviceName": "Windows 安全中心",
+    "category": "systemTelemetry",
+    "description": "Defender 病毒库与云端信誉检查",
+    "domainPatterns": ["wdcp.microsoft.com", "definitionupdates.microsoft.com", "smartscreen.microsoft.com"],
+    "processPatterns": ["msmpeng.exe", "smartscreen.exe"],
+    "isTracker": false
+  },
+  {
+    "id": "nvidia-overlay-opt",
+    "serviceName": "Chromium 优化配置",
+    "category": "systemTelemetry",
+    "description": "内嵌 Chromium 组件向 Google 拉取优化策略配置",
+    "domainPatterns": ["optimizationguide-pa.googleapis.com", "update.googleapis.com"],
+    "processPatterns": ["nvidia overlay.exe", "nvcontainer.exe"],
+    "isTracker": false
+  },
+  {
+    "id": "google-play-telemetry",
+    "serviceName": "Google 遥测接口",
+    "category": "adsAndTrackers",
+    "description": "Google 客户端事件日志与遥测上报接口",
+    "domainPatterns": ["play.googleapis.com", "firebaselogging-pa.googleapis.com", "clientservices.googleapis.com"],
+    "processPatterns": [],
+    "isTracker": true
+  },
+  {
+    "id": "proxy-ip-check",
+    "serviceName": "出口 IP 归属地检测",
+    "category": "systemTelemetry",
+    "description": "代理客户端定时探测当前出口 IP 与连通性延迟",
+    "domainPatterns": ["ip.api.skk.moe", "api.ipify.org", "cp.cloudflare.com", "gstatic.com", "update.hwdns.net"],
+    "processPatterns": ["clash-verge.exe", "mihomo.exe", "verge-mihomo.exe", "sing-box.exe"],
+    "isTracker": false
+  }
+]
