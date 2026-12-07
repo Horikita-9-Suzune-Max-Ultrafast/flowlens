@@ -1,4 +1,10 @@
-import type { PolicyAction, RiskLevel, SemanticCategory, TrafficLogEntry } from "../types/flowlens";
+import type {
+  PolicyAction,
+  RateUnit,
+  RiskLevel,
+  SemanticCategory,
+  TrafficLogEntry,
+} from "../types/flowlens";
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -8,11 +14,30 @@ export function formatBytes(bytes: number): string {
   return `${Math.round(bytes)} B`;
 }
 
-export function formatRate(bps: number): string {
+export function formatRate(bps: number, unit: RateUnit = "bytes"): string {
+  if (unit === "bits") {
+    if (!Number.isFinite(bps) || bps <= 0) return "0 bps";
+    const bitsPerSec = bps * 8;
+    if (bitsPerSec >= 1_000_000_000) return `${(bitsPerSec / 1_000_000_000).toFixed(2)} Gbps`;
+    if (bitsPerSec >= 1_000_000) return `${(bitsPerSec / 1_000_000).toFixed(1)} Mbps`;
+    if (bitsPerSec >= 1_000) return `${(bitsPerSec / 1_000).toFixed(1)} Kbps`;
+    return `${Math.round(bitsPerSec)} bps`;
+  }
   if (!Number.isFinite(bps) || bps <= 0) return "0 B/s";
+  if (bps >= 1_073_741_824) return `${(bps / 1_073_741_824).toFixed(2)} GB/s`;
   if (bps >= 1_048_576) return `${(bps / 1_048_576).toFixed(1)} MB/s`;
   if (bps >= 1024) return `${(bps / 1024).toFixed(1)} KB/s`;
   return `${Math.round(bps)} B/s`;
+}
+
+export function formatRecordingDuration(secs: number): string {
+  if (!Number.isFinite(secs) || secs < 60) return "< 1分钟";
+  const totalMins = Math.floor(secs / 60);
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours === 0) return `${mins}分钟`;
+  if (mins === 0) return `${hours}小时`;
+  return `${hours}小时${mins}分`;
 }
 
 export function formatDuration(ms: number): string {
@@ -33,7 +58,10 @@ export function formatClock(ms: number): string {
   return `${hh}:${mm}:${ss}`;
 }
 
-export function policyLabel(action: PolicyAction, proxyNode?: string | null): { title: string; sub: string; colorVar: string } {
+export function policyLabel(
+  action: PolicyAction,
+  proxyNode?: string | null
+): { title: string; sub: string; colorVar: string } {
   switch (action) {
     case "reject":
       return { title: "拦截", sub: "REJECT", colorVar: "var(--flow-reject)" };

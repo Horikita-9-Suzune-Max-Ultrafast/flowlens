@@ -6,6 +6,12 @@ export type LogEventKind = "flowEvent" | "dnsQuery" | "proxyRoute" | "anomaly" |
 export type FlowStatus = "active" | "closed" | "rejected";
 export type SankeyColumn = "app" | "channel" | "service" | "region";
 
+export type ThemePreference = "light" | "dark" | "system";
+export type ResolvedTheme = "light" | "dark";
+export type RateUnit = "bytes" | "bits";
+export type MotionMode = "smooth" | "minimal";
+export type EcgSmoothing = "balanced" | "calm" | "raw";
+
 export type SemanticCategory =
   | "webBrowsing"
   | "devAndAi"
@@ -178,6 +184,62 @@ export interface FlowSnapshotFrame {
   timelinePoint: TimelineBucket;
   globeArcs: GlobeArc[];
   recentLogs: TrafficLogEntry[];
+  todayRecordedSecs?: number;
+  recordingSinceMs?: number;
+  isBackgroundOptimized?: boolean;
+}
+
+export interface AppSettings {
+  theme: ThemePreference;
+  rateUnit: RateUnit;
+  motionMode: MotionMode;
+  ecgSmoothing: EcgSmoothing;
+  activeIntervalMs: number;
+  backgroundIntervalMs: number;
+  closeToTray: boolean;
+  trayDestroyWebview: boolean;
+  launchAtStartup: boolean;
+  logRetentionDays: number;
+  jsonlArchiveEnabled: boolean;
+}
+
+export interface RuntimeMetrics {
+  serverRssMb: number;
+  uiClients: number;
+  isBackgroundMode: boolean;
+  effectiveIntervalMs: number;
+  todayRecordedSecs: number;
+  recordingSinceMs: number;
+  todayDay: string;
+  totalRxBytes: number;
+  totalTxBytes: number;
+  globalRxBps: number;
+  globalTxBps: number;
+  dbSizeMb: number;
+  logRowCount: number;
+}
+
+export interface ResetTodayResponse {
+  ok?: boolean;
+  todayDay?: string;
+  message?: string;
+}
+
+export interface MaintenanceResponse {
+  ok?: boolean;
+  prunedRows?: number;
+  remainingRows?: number;
+  beforeSizeMb?: number;
+  afterSizeMb?: number;
+  dbSizeMb?: number;
+  message?: string;
+}
+
+export interface DesktopStatus {
+  isTauri: boolean;
+  launchAtStartup: boolean;
+  closeToTray: boolean;
+  trayDestroyWebview: boolean;
 }
 
 export interface LogQueryResponse {
@@ -213,4 +275,11 @@ export interface AiExplainResponse {
   recommendation: string;
 }
 
-export type ActiveLens = "ranking" | "sankey" | "logs" | "swimlanes" | "globe" | "rules";
+export type ActiveLens =
+  | "ranking"
+  | "sankey"
+  | "logs"
+  | "swimlanes"
+  | "globe"
+  | "rules"
+  | "settings";

@@ -1,32 +1,81 @@
 use flowlens_proto::ProcessIdentity;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+const FULL_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const SCM_REFRESH_INTERVAL: Duration = Duration::from_secs(90);
 
 /// Inspects live Windows processes, parent chains, friendly display names, and `svchost.exe` services.
 pub struct ProcessInspector {
     system: System,
     svchost_services: HashMap<u32, String>,
-    refresh_counter: u64,
+    last_full_refresh: Instant,
+    last_scm_refresh: Instant,
 }
 
 impl ProcessInspector {
     pub fn new() -> Self {
+        let past = Instant::now() - Duration::from_secs(3600);
         let mut inspector = Self {
             system: System::new(),
             svchost_services: HashMap::new(),
-            refresh_counter: 0,
+            last_full_refresh: past,
+            last_scm_refresh: past,
         };
         inspector.refresh();
         inspector
     }
 
     pub fn refresh(&mut self) {
-        self.refresh_counter += 1;
         let kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
         self.system
             .refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-        if self.refresh_counter % 8 == 1 {
+        self.last_full_refresh = Instant::now();
+        if self.last_scm_refresh.elapsed() >= SCM_REFRESH_INTERVAL
+            || self.svchost_services.is_empty()
+        {
             self.svchost_services = query_windows_service_pids();
+            self.last_scm_refresh = Instant::now();
+        }
+    }
+
+    /// Lightweight demand-driven refresh: performs a full process table scan at most once
+    /// every ~30s, and immediately targets only newly discovered unknown PIDs in between.
+    pub fn refresh_for_pids(&mut self, pids: &[u32]) {
+        if self.last_full_refresh.elapsed() >= FULL_REFRESH_INTERVAL {
+            self.refresh();
+            return;
+        }
+
+        let mut missing: Vec<Pid> = Vec::new();
+        for &pid in pids {
+            if pid <= 4 {
+                continue;
+            }
+            let p = Pid::from_u32(pid);
+            if self.system.process(p).is_none() && !missing.contains(&p) {
+                missing.push(p);
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+
+        let kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
+        self.system
+            .refresh_processes_specifics(ProcessesToUpdate::Some(&missing), false, kind);
+
+        let needs_scm = missing.iter().any(|p| {
+            self.system
+                .process(*p)
+                .map(|proc_info| proc_info.name().to_string_lossy().eq_ignore_ascii_case("svchost.exe"))
+                .unwrap_or(false)
+                && !self.svchost_services.contains_key(&p.as_u32())
+        });
+        if needs_scm && self.last_scm_refresh.elapsed() >= Duration::from_secs(15) {
+            self.svchost_services = query_windows_service_pids();
+            self.last_scm_refresh = Instant::now();
         }
     }
 

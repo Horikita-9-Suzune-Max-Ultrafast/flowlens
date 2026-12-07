@@ -1,7 +1,7 @@
 import { AlertTriangle, ShieldBan, Sparkles, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { blockProcess, explainFlowWithAi } from "../api/client";
-import type { AiExplainResponse, TrafficLogEntry } from "../types/flowlens";
+import type { AiExplainResponse, RateUnit, TrafficLogEntry } from "../types/flowlens";
 import {
   categoryLabel,
   formatBytes,
@@ -14,6 +14,7 @@ import {
 
 interface FlowInspectorDrawerProps {
   entry: TrafficLogEntry | null;
+  rateUnit?: RateUnit;
   onClose: () => void;
   onFirewallUpdated: () => void;
 }
@@ -22,6 +23,7 @@ type AiState = "idle" | "listening" | "processing" | "ready";
 
 export function FlowInspectorDrawer({
   entry,
+  rateUnit = "bytes",
   onClose,
   onFirewallUpdated,
 }: FlowInspectorDrawerProps) {
@@ -105,6 +107,7 @@ export function FlowInspectorDrawer({
             className="fl-btn"
             style={{ width: 28, height: 28, padding: 0 }}
             onClick={onClose}
+            title="关闭详情抽屉 (Esc)"
             aria-label="关闭详情抽屉"
           >
             <X size={15} />
@@ -189,7 +192,7 @@ export function FlowInspectorDrawer({
           </div>
         </div>
 
-        {/* Full Matched Rule Box (solves Clash Verge raw wall overflow) */}
+        {/* Full Matched Rule Box */}
         {entry.matchedRule && (
           <div>
             <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-secondary)", marginBottom: 6 }}>
@@ -229,8 +232,8 @@ export function FlowInspectorDrawer({
             ["源端点", `${entry.localAddr}:${entry.localPort}`],
             ["目标 IP", entry.remoteIp || "代理域名解析"],
             ["传输协议", entry.protocol],
-            ["实时下行", formatRate(entry.rxBps)],
-            ["实时上行", formatRate(entry.txBps)],
+            ["实时下行", formatRate(entry.rxBps, rateUnit)],
+            ["实时上行", formatRate(entry.txBps, rateUnit)],
             ["累计收发", `↓ ${formatBytes(entry.rxBytes)} / ↑ ${formatBytes(entry.txBytes)}`],
             ["持续耗时", formatDuration(entry.durationMs)],
             ["进程 PID", String(entry.process.pid)],
@@ -329,12 +332,12 @@ export function FlowInspectorDrawer({
           )}
         </div>
 
-        {/* Opt-In AI 4-State Contract Panel (idle static -> listening -> processing -> ready 250ms exit) */}
+        {/* Opt-In AI 4-State Contract Panel */}
         <div className="ai-shell" data-ai-state={aiState}>
           <div className="ai-shell-inner" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
               <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600 }}>
-                <Sparkles size={14} style={{ color: "var(--flow-rx-shift)" }} />
+                <Sparkles size={14} style={{ color: "var(--flow-rx-base)" }} />
                 按需流量研判
               </span>
               <select
@@ -382,7 +385,7 @@ export function FlowInspectorDrawer({
                 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-                  <span style={{ color: "var(--flow-rx-shift)", fontWeight: 600 }}>
+                  <span style={{ color: "var(--flow-rx-base)", fontWeight: 600 }}>
                     {aiResult.verdict}
                   </span>
                   <span style={{ color: "var(--text-muted)" }}>{aiResult.mode}</span>

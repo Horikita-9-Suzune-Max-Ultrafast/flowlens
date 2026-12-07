@@ -1,6 +1,13 @@
-import { ArrowDown, ArrowUp, Moon, ShieldCheck, Sun } from "lucide-react";
-import type { CollectorMode, ProxyAdapterStatus } from "../types/flowlens";
-import { formatBytes, formatRate } from "../utils/format";
+import { ArrowDown, ArrowUp, Moon, Settings, ShieldCheck, Sun } from "lucide-react";
+import { useState } from "react";
+import type {
+  ActiveLens,
+  CollectorMode,
+  ProxyAdapterStatus,
+  RateUnit,
+  ResolvedTheme,
+} from "../types/flowlens";
+import { formatBytes, formatRate, formatRecordingDuration } from "../utils/format";
 
 interface TopBarProps {
   mode: CollectorMode;
@@ -12,12 +19,16 @@ interface TopBarProps {
   globalTxBps: number;
   totalRxBytes: number;
   totalTxBytes: number;
+  todayRecordedSecs: number;
   activeConnections: number;
-  theme: "dark" | "light";
+  theme: ResolvedTheme;
+  rateUnit: RateUnit;
+  activeLens: ActiveLens;
   onToggleTheme: () => void;
   onSwitchMode: (mode: "live" | "replay") => void;
   onRequestElevate: () => void;
   onOpenProxySettings: () => void;
+  onOpenSettings: () => void;
 }
 
 export function TopBar({
@@ -30,44 +41,79 @@ export function TopBar({
   globalTxBps,
   totalRxBytes,
   totalTxBytes,
+  todayRecordedSecs,
   activeConnections,
   theme,
+  rateUnit,
+  activeLens,
   onToggleTheme,
   onSwitchMode,
   onRequestElevate,
   onOpenProxySettings,
+  onOpenSettings,
 }: TopBarProps) {
   const isReplay = mode === "replayMock";
+  const [iconLoadFailed, setIconLoadFailed] = useState(false);
+
+  const dailyLabel = isReplay ? "会话累计" : "今日已记录";
+  const dailyTooltip = isReplay
+    ? `下行 ${formatBytes(totalRxBytes)} / 上行 ${formatBytes(totalTxBytes)}`
+    : `下行 ${formatBytes(totalRxBytes)} / 上行 ${formatBytes(totalTxBytes)}，已运行记录 ${formatRecordingDuration(todayRecordedSecs)}（仅计运行与后台驻留期）`;
 
   return (
     <header className="fl-top">
       <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 9, flexShrink: 0 }}>
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <rect
-              x="2.5"
-              y="2.5"
-              width="19"
-              height="19"
-              rx="5.5"
-              stroke="var(--border-strong)"
-              strokeWidth="1.4"
-              fill="var(--bg-elevated)"
+          {!iconLoadFailed ? (
+            <img
+              src="/favicon.png"
+              alt=""
+              width={24}
+              height={24}
+              onError={() => setIconLoadFailed(true)}
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: 6,
+                objectFit: "contain",
+                display: "block",
+                flexShrink: 0,
+              }}
             />
-            <path
-              d="M6.5 9.5C10 9.5 11.5 14.5 17.5 14.5"
-              stroke="var(--flow-rx-shift)"
-              strokeWidth="2.1"
-              strokeLinecap="round"
-            />
-            <path
-              d="M6.5 14.5C10.5 14.5 12 9.5 17.5 9.5"
-              stroke="var(--flow-tx-base)"
-              strokeWidth="1.7"
-              strokeLinecap="round"
-              opacity="0.9"
-            />
-          </svg>
+          ) : (
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect
+                x="2"
+                y="2"
+                width="20"
+                height="20"
+                rx="6"
+                stroke="var(--border-strong)"
+                strokeWidth="1.25"
+                fill="var(--bg-elevated)"
+              />
+              <circle
+                cx="12"
+                cy="12"
+                r="6.2"
+                stroke="var(--border-strong)"
+                strokeWidth="1.1"
+                fill="var(--bg-surface)"
+              />
+              <path
+                d="M6.2 9.4C9.8 9.4 11.4 14.6 17.8 14.6"
+                stroke="var(--flow-rx-base)"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+              />
+              <path
+                d="M6.2 14.6C10.2 14.6 11.8 9.4 17.8 9.4"
+                stroke="var(--flow-tx-base)"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+              />
+            </svg>
+          )}
           <span
             style={{
               fontSize: 16,
@@ -113,18 +159,18 @@ export function TopBar({
       >
         <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--flow-rx-shift)" }}>
           <ArrowDown size={14} strokeWidth={2.2} />
-          {formatRate(globalRxBps)}
+          {formatRate(globalRxBps, rateUnit)}
         </span>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--flow-tx-base)" }}>
           <ArrowUp size={14} strokeWidth={2.2} />
-          {formatRate(globalTxBps)}
+          {formatRate(globalTxBps, rateUnit)}
         </span>
         <span
           className="hidden md:inline"
           style={{ color: "var(--text-primary)", fontWeight: 500, fontSize: 13 }}
-          title={`下行累计 ${formatBytes(totalRxBytes)} / 上行累计 ${formatBytes(totalTxBytes)}`}
+          title={dailyTooltip}
         >
-          累计 {formatBytes(totalRxBytes + totalTxBytes)}
+          {dailyLabel} {formatBytes(totalRxBytes + totalTxBytes)}
         </span>
         <span
           className="hidden xl:inline"
@@ -134,11 +180,11 @@ export function TopBar({
         </span>
       </div>
 
-      {/* Right utility group — plain typographic state (zero decorative pill clutter) */}
-      <div style={{ display: "flex", alignItems: "center", gap: 14, flexShrink: 0 }}>
+      {/* Right utility group */}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
         <div
           className="hidden lg:flex"
-          style={{ alignItems: "center", gap: 14, fontSize: 12.5, color: "var(--text-secondary)" }}
+          style={{ alignItems: "center", gap: 14, fontSize: 12.5, color: "var(--text-secondary)", marginRight: 4 }}
         >
           {!isReplay && !isElevated ? (
             <button
@@ -147,8 +193,8 @@ export function TopBar({
               style={{
                 height: 26,
                 fontSize: 12,
-                borderColor: "var(--flow-rx-shift)",
-                color: "var(--flow-rx-shift)",
+                borderColor: "var(--flow-rx-base)",
+                color: "var(--flow-rx-base)",
               }}
               disabled={elevating}
               onClick={onRequestElevate}
@@ -187,9 +233,26 @@ export function TopBar({
         <button
           type="button"
           className="fl-btn"
+          style={{
+            width: 32,
+            padding: 0,
+            borderColor: activeLens === "settings" ? "var(--flow-rx-base)" : undefined,
+            color: activeLens === "settings" ? "var(--flow-rx-base)" : undefined,
+            background: activeLens === "settings" ? "var(--accent-rx-soft)" : undefined,
+          }}
+          onClick={onOpenSettings}
+          title="打开设置中心 (快捷键 7)"
+          aria-label="打开设置中心"
+        >
+          <Settings size={15} />
+        </button>
+
+        <button
+          type="button"
+          className="fl-btn"
           style={{ width: 32, padding: 0 }}
           onClick={onToggleTheme}
-          title={theme === "dark" ? "切换至精工浅色主题" : "切换至深岩墨主题"}
+          title={theme === "dark" ? "切换至精工浅白主题" : "切换至深岩墨主题"}
           aria-label="切换深浅主题"
         >
           {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}

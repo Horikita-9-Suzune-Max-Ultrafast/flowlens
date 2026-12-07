@@ -1,6 +1,11 @@
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+
+const ETW_PRUNE_STALE_EPOCHS: u64 = 60;
+const ETW_SOFT_CAP: usize = 2500;
+const ETW_HARD_CAP: usize = 6000;
 
 /// Key identifying a real-time ETW kernel network flow bucket.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -16,6 +21,7 @@ pub struct EtwFlowKey {
 pub struct EtwByteCounters {
     pub rx_bytes: u64,
     pub tx_bytes: u64,
+    pub last_epoch: u64,
 }
 
 /// Real-time Windows ETW (`FlowLens-NetTrace` private system logger with `EVENT_TRACE_FLAG_NETWORK_TCPIP`)
@@ -29,6 +35,7 @@ pub struct EtwNetworkMonitor {
 
 static GLOBAL_ETW_COUNTERS: OnceLock<Arc<Mutex<HashMap<EtwFlowKey, EtwByteCounters>>>> =
     OnceLock::new();
+static ETW_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 impl EtwNetworkMonitor {
     pub fn start_if_elevated(is_elevated: bool) -> Self {
@@ -61,10 +68,17 @@ impl EtwNetworkMonitor {
     }
 
     /// Returns `(total_rx, total_tx, delta_rx_bps, delta_tx_bps)` per active flow observed by ETW.
+    /// Smoothly prunes stale inactive flows instead of ever hard-clearing live counters.
     pub fn drain_rates(&mut self, interval_secs: f64) -> HashMap<EtwFlowKey, (u64, u64, u64, u64)> {
         let dt = interval_secs.max(0.15);
+        let cur_epoch = ETW_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
+
         let current = {
-            let guard = self.counters.lock().unwrap();
+            let mut guard = self
+                .counters
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            prune_stale_counters(&mut guard, cur_epoch);
             guard.clone()
         };
 
@@ -77,6 +91,34 @@ impl EtwNetworkMonitor {
         }
         self.prev_snapshot = current;
         out
+    }
+}
+
+/// Smoothly prunes inactive ETW entries by staleness epoch while preserving active flows.
+fn prune_stale_counters(map: &mut HashMap<EtwFlowKey, EtwByteCounters>, cur_epoch: u64) {
+    if map.is_empty() {
+        return;
+    }
+
+    // Standard staleness pass: drop flows with no packets for ~60 ticks.
+    if cur_epoch > ETW_PRUNE_STALE_EPOCHS {
+        let cutoff = cur_epoch - ETW_PRUNE_STALE_EPOCHS;
+        map.retain(|_, v| v.last_epoch >= cutoff);
+    }
+
+    // Soft-cap pass: tighten staleness window before considering eviction.
+    if map.len() > ETW_SOFT_CAP {
+        let tight_cutoff = cur_epoch.saturating_sub(12);
+        map.retain(|_, v| v.last_epoch >= tight_cutoff);
+    }
+
+    // If still very large (bursty workload), evict only the oldest ~30% by last_epoch.
+    if map.len() > ETW_SOFT_CAP {
+        let mut epochs: Vec<u64> = map.values().map(|v| v.last_epoch).collect();
+        epochs.sort_unstable();
+        let drop_idx = (epochs.len() * 3) / 10;
+        let threshold = epochs.get(drop_idx).copied().unwrap_or(cur_epoch);
+        map.retain(|_, v| v.last_epoch > threshold);
     }
 }
 
@@ -145,10 +187,14 @@ fn start_windows_etw_thread() -> bool {
 
         if let Some(map) = GLOBAL_ETW_COUNTERS.get() {
             if let Ok(mut guard) = map.lock() {
-                if guard.len() > 4000 {
-                    guard.clear();
+                let epoch = ETW_EPOCH.load(Ordering::Relaxed);
+                if guard.len() > ETW_HARD_CAP {
+                    // Emergency smooth trim keeping recent active flows (never blind clear).
+                    let cutoff = epoch.saturating_sub(4);
+                    guard.retain(|_, v| v.last_epoch >= cutoff);
                 }
                 let entry = guard.entry(key).or_default();
+                entry.last_epoch = epoch;
                 if is_recv {
                     entry.rx_bytes = entry.rx_bytes.saturating_add(size);
                 } else {
@@ -222,4 +268,44 @@ fn start_windows_etw_thread() -> bool {
             }
         })
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_key(port: u16) -> EtwFlowKey {
+        EtwFlowKey {
+            pid: 1234,
+            is_udp: false,
+            local_port: port,
+            remote_ip: "1.1.1.1".to_string(),
+            remote_port: 443,
+        }
+    }
+
+    #[test]
+    fn prunes_stale_entries_without_dropping_active_flows() {
+        let mut map = HashMap::new();
+        map.insert(
+            mk_key(1000),
+            EtwByteCounters {
+                rx_bytes: 5000,
+                tx_bytes: 1000,
+                last_epoch: 10,
+            },
+        );
+        map.insert(
+            mk_key(1001),
+            EtwByteCounters {
+                rx_bytes: 9000,
+                tx_bytes: 2000,
+                last_epoch: 95,
+            },
+        );
+
+        prune_stale_counters(&mut map, 100);
+        assert!(!map.contains_key(&mk_key(1000)));
+        assert!(map.contains_key(&mk_key(1001)));
+    }
 }

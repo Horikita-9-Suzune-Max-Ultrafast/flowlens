@@ -1,10 +1,18 @@
 import { ChevronDown, ChevronUp, Pause, Play } from "lucide-react";
-import { useMemo, useState } from "react";
-import type { TrafficLogEntry } from "../types/flowlens";
-import { collapseLogRows, formatBytes, formatClock, policyLabel } from "../utils/format";
+import { useMemo, useRef, useState } from "react";
+import type { RateUnit, TrafficLogEntry } from "../types/flowlens";
+import {
+  collapseLogRows,
+  type CollapsedLogRow,
+  formatBytes,
+  formatClock,
+  formatRate,
+  policyLabel,
+} from "../utils/format";
 
 interface LiveLogDockProps {
   logs: TrafficLogEntry[];
+  rateUnit?: RateUnit;
   filterProcess?: string | null;
   onClearFilter: () => void;
   onSelectLog: (entry: TrafficLogEntry) => void;
@@ -13,6 +21,7 @@ interface LiveLogDockProps {
 
 export function LiveLogDock({
   logs,
+  rateUnit = "bytes",
   filterProcess,
   onClearFilter,
   onSelectLog,
@@ -20,6 +29,7 @@ export function LiveLogDock({
 }: LiveLogDockProps) {
   const [expanded, setExpanded] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [frozenRows, setFrozenRows] = useState<CollapsedLogRow[]>([]);
 
   const visibleRows = useMemo(() => {
     const filtered = filterProcess
@@ -32,8 +42,19 @@ export function LiveLogDock({
     return collapseLogRows(filtered.slice(0, 40), true).slice(0, 14);
   }, [logs, filterProcess]);
 
-  const frozenRowsRef = useMemo(() => visibleRows, [paused ? null : visibleRows]);
-  const rows = paused ? frozenRowsRef : visibleRows;
+  const latestRowsRef = useRef<CollapsedLogRow[]>(visibleRows);
+  latestRowsRef.current = visibleRows;
+
+  const handleTogglePause = () => {
+    setPaused((prev) => {
+      if (!prev) {
+        setFrozenRows(latestRowsRef.current);
+      }
+      return !prev;
+    });
+  };
+
+  const rows = paused ? frozenRows : visibleRows;
   const newest = rows[0]?.latest;
 
   return (
@@ -62,6 +83,7 @@ export function LiveLogDock({
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
           style={{
             display: "inline-flex",
             alignItems: "center",
@@ -132,7 +154,7 @@ export function LiveLogDock({
               type="button"
               className="fl-btn"
               style={{ height: 24, fontSize: 12, padding: "0 8px" }}
-              onClick={() => setPaused((p) => !p)}
+              onClick={handleTogglePause}
             >
               {paused ? <Play size={12} /> : <Pause size={12} />}
               {paused ? "继续" : "暂停"}
@@ -144,7 +166,7 @@ export function LiveLogDock({
             style={{
               background: "transparent",
               border: "none",
-              color: "var(--flow-rx-shift)",
+              color: "var(--flow-rx-base)",
               fontSize: 12,
               fontWeight: 500,
               cursor: "pointer",
@@ -155,25 +177,30 @@ export function LiveLogDock({
         </div>
       </div>
 
-      {expanded && (
-        <div
-          style={{
-            height: 196,
-            overflowY: "auto",
-            borderTop: "1px solid var(--border-subtle)",
-            background: "var(--bg-canvas)",
-          }}
-        >
+      {/* Gentle Animated Expand/Collapse Container */}
+      <div
+        className="fl-dock-body"
+        style={{
+          maxHeight: expanded ? 196 : 0,
+          opacity: expanded ? 1 : 0,
+          borderTop: expanded ? "1px solid var(--border-subtle)" : "none",
+          background: "var(--bg-canvas)",
+        }}
+        aria-hidden={!expanded}
+      >
+        <div style={{ height: 196, overflowY: "auto", overflowX: "auto" }}>
           {rows.map((row) => {
             const e = row.latest;
             const pol = policyLabel(e.policyAction, e.proxyNode);
+            const liveBps = e.rxBps + e.txBps;
             return (
               <div
                 key={row.key}
+                className="fl-row-hover"
                 onClick={() => onSelectLog(e)}
                 style={{
                   display: "grid",
-                  gridTemplateColumns: "92px 116px 175px minmax(0, 1fr) 140px",
+                  gridTemplateColumns: "92px 116px 175px minmax(180px, 1fr) 156px",
                   alignItems: "center",
                   gap: 10,
                   padding: "6px 14px",
@@ -230,14 +257,17 @@ export function LiveLogDock({
                 <span
                   className="tabular"
                   style={{ textAlign: "right", color: "var(--text-secondary)" }}
+                  title={`累计 ↓ ${formatBytes(row.totalRxBytes)} / ↑ ${formatBytes(row.totalTxBytes)}`}
                 >
-                  ↓ {formatBytes(row.totalRxBytes)} ↑ {formatBytes(row.totalTxBytes)}
+                  {liveBps > 0
+                    ? formatRate(liveBps, rateUnit)
+                    : `↓ ${formatBytes(row.totalRxBytes)} ↑ ${formatBytes(row.totalTxBytes)}`}
                 </span>
               </div>
             );
           })}
         </div>
-      )}
+      </div>
     </section>
   );
 }

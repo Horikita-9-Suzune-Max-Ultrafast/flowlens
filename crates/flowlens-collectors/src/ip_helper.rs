@@ -101,7 +101,7 @@ impl WindowsLiveCollector {
             });
         }
 
-        if self.first_seen_ms.len() > 2500 {
+        if self.first_seen_ms.len() > 1000 {
             self.first_seen_ms.retain(|_, ts| now_ms - *ts < 300_000);
         }
 

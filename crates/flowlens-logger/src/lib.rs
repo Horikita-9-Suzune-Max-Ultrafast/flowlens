@@ -1,19 +1,36 @@
 use anyhow::Result;
 use chrono::{DateTime, Local, Utc};
-use flowlens_proto::{LogQueryParams, LogQueryResponse, TrafficLogEntry};
+use flowlens_proto::{LogQueryParams, LogQueryResponse, MaintenanceResponse, TrafficLogEntry};
 use rusqlite::{params, Connection};
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+const DEFAULT_MAX_LOG_ROWS: usize = 50_000;
+
+/// Snapshot of a single local calendar day's persisted traffic ledger.
+#[derive(Debug, Clone, Default)]
+pub struct DailyTotalsRecord {
+    pub day: String,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub recorded_secs: u64,
+    pub recording_since_ms: i64,
+    pub per_app: HashMap<String, (u64, u64)>,
+}
 
 /// Dual-track persistent traffic logger:
 /// 1. SQLite WAL + FTS5 full-text inverted index for millisecond search & structured filtering.
-/// 2. Daily rotating plain-text JSONL archives (`data/logs/flowlens-YYYY-MM-DD.jsonl`) for external inspection.
+/// 2. Optional daily rotating plain-text JSONL archives (`data/logs/flowlens-YYYY-MM-DD.jsonl`).
 pub struct TrafficLogStore {
     conn: Mutex<Connection>,
+    db_path: PathBuf,
     log_dir: PathBuf,
-    retention_days: i64,
+    retention_days: AtomicI64,
+    jsonl_archive_enabled: AtomicBool,
 }
 
 impl TrafficLogStore {
@@ -58,7 +75,9 @@ impl TrafficLogStore {
             CREATE TABLE IF NOT EXISTS daily_totals (
                 day TEXT PRIMARY KEY,
                 rx_bytes INTEGER NOT NULL DEFAULT 0,
-                tx_bytes INTEGER NOT NULL DEFAULT 0
+                tx_bytes INTEGER NOT NULL DEFAULT 0,
+                recorded_secs INTEGER NOT NULL DEFAULT 0,
+                recording_since_ms INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS daily_app_totals (
@@ -80,38 +99,86 @@ impl TrafficLogStore {
             "#,
         )?;
 
+        ensure_daily_totals_columns(&conn)?;
+
         Ok(Self {
             conn: Mutex::new(conn),
+            db_path: db_path.to_path_buf(),
             log_dir: log_dir.to_path_buf(),
-            retention_days: retention_days.max(1),
+            retention_days: AtomicI64::new(retention_days.max(1)),
+            jsonl_archive_enabled: AtomicBool::new(false),
         })
+    }
+
+    fn lock_conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn set_retention_days(&self, days: i64) {
+        self.retention_days.store(days.max(1), Ordering::Relaxed);
+    }
+
+    pub fn set_jsonl_archive_enabled(&self, enabled: bool) {
+        self.jsonl_archive_enabled.store(enabled, Ordering::Relaxed);
     }
 
     pub fn log_dir_string(&self) -> String {
         self.log_dir.to_string_lossy().to_string()
     }
 
-    /// Loads today's persisted global and per-app cumulative `(rx_bytes, tx_bytes)` totals.
-    pub fn load_today_totals(&self) -> ((u64, u64), std::collections::HashMap<String, (u64, u64)>) {
-        let today = Local::now().format("%Y-%m-%d").to_string();
-        let conn = self.conn.lock().expect("sqlite lock");
-        let global = conn
-            .query_row(
-                "SELECT rx_bytes, tx_bytes FROM daily_totals WHERE day = ?1",
-                params![&today],
-                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
-            )
-            .unwrap_or((0, 0));
+    /// Returns total on-disk bytes for SQLite DB + WAL + SHM files.
+    pub fn db_size_bytes(&self) -> u64 {
+        let mut total = fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
+        let base = self.db_path.to_string_lossy();
+        for suffix in ["-wal", "-shm"] {
+            let p = PathBuf::from(format!("{}{}", base, suffix));
+            total = total.saturating_add(fs::metadata(&p).map(|m| m.len()).unwrap_or(0));
+        }
+        total
+    }
 
-        let mut per_app = std::collections::HashMap::new();
+    pub fn db_size_mb(&self) -> f64 {
+        (self.db_size_bytes() as f64 / 1_048_576.0 * 100.0).round() / 100.0
+    }
+
+    pub fn log_row_count(&self) -> usize {
+        let conn = self.lock_conn();
+        conn.query_row("SELECT COUNT(*) FROM traffic_logs", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_or(0)
+        .max(0) as usize
+    }
+
+    /// Loads persisted global and per-app cumulative totals for a specific local date (`YYYY-MM-DD`).
+    pub fn load_totals_for_day(&self, day: &str) -> DailyTotalsRecord {
+        let conn = self.lock_conn();
+        let (rx_bytes, tx_bytes, recorded_secs, recording_since_ms) = conn
+            .query_row(
+                "SELECT rx_bytes, tx_bytes, recorded_secs, recording_since_ms FROM daily_totals WHERE day = ?1",
+                params![day],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?.max(0) as u64,
+                        r.get::<_, i64>(1)?.max(0) as u64,
+                        r.get::<_, i64>(2)?.max(0) as u64,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .unwrap_or((0, 0, 0, 0));
+
+        let mut per_app = HashMap::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT process_name, rx_bytes, tx_bytes FROM daily_app_totals WHERE day = ?1",
         ) {
-            if let Ok(rows) = stmt.query_map(params![&today], |r| {
+            if let Ok(rows) = stmt.query_map(params![day], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)? as u64,
-                    r.get::<_, i64>(2)? as u64,
+                    r.get::<_, i64>(1)?.max(0) as u64,
+                    r.get::<_, i64>(2)?.max(0) as u64,
                 ))
             }) {
                 for (name, rx, tx) in rows.flatten() {
@@ -119,23 +186,50 @@ impl TrafficLogStore {
                 }
             }
         }
-        (global, per_app)
+
+        DailyTotalsRecord {
+            day: day.to_string(),
+            rx_bytes,
+            tx_bytes,
+            recorded_secs,
+            recording_since_ms,
+            per_app,
+        }
     }
 
-    /// Persists today's cumulative global and per-app byte totals cleanly.
-    pub fn save_today_totals(
+    /// Loads today's persisted global and per-app cumulative ledger.
+    pub fn load_today_totals(&self) -> DailyTotalsRecord {
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        self.load_totals_for_day(&today)
+    }
+
+    /// Persists cumulative global and per-app byte totals for an explicit local calendar day.
+    pub fn save_totals_for_day(
         &self,
+        day: &str,
         total_rx: u64,
         total_tx: u64,
-        per_app: &std::collections::HashMap<String, (u64, u64)>,
+        recorded_secs: u64,
+        recording_since_ms: i64,
+        per_app: &HashMap<String, (u64, u64)>,
     ) -> Result<()> {
-        let today = Local::now().format("%Y-%m-%d").to_string();
-        let mut conn = self.conn.lock().expect("sqlite lock");
+        let mut conn = self.lock_conn();
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO daily_totals (day, rx_bytes, tx_bytes) VALUES (?1, ?2, ?3)
-             ON CONFLICT(day) DO UPDATE SET rx_bytes = excluded.rx_bytes, tx_bytes = excluded.tx_bytes",
-            params![&today, total_rx as i64, total_tx as i64],
+            "INSERT INTO daily_totals (day, rx_bytes, tx_bytes, recorded_secs, recording_since_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(day) DO UPDATE SET
+                rx_bytes = excluded.rx_bytes,
+                tx_bytes = excluded.tx_bytes,
+                recorded_secs = excluded.recorded_secs,
+                recording_since_ms = excluded.recording_since_ms",
+            params![
+                day,
+                total_rx as i64,
+                total_tx as i64,
+                recorded_secs as i64,
+                recording_since_ms
+            ],
         )?;
         {
             let mut stmt = tx.prepare_cached(
@@ -143,20 +237,60 @@ impl TrafficLogStore {
                  ON CONFLICT(day, process_name) DO UPDATE SET rx_bytes = excluded.rx_bytes, tx_bytes = excluded.tx_bytes",
             )?;
             for (proc_name, (rx, tx_b)) in per_app {
-                stmt.execute(params![&today, proc_name, *rx as i64, *tx_b as i64])?;
+                stmt.execute(params![day, proc_name, *rx as i64, *tx_b as i64])?;
             }
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Appends a batch of enriched events in a single SQLite transaction + daily JSONL file append.
+    /// Persists today's cumulative global and per-app byte totals cleanly.
+    pub fn save_today_totals(
+        &self,
+        total_rx: u64,
+        total_tx: u64,
+        recorded_secs: u64,
+        recording_since_ms: i64,
+        per_app: &HashMap<String, (u64, u64)>,
+    ) -> Result<()> {
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        self.save_totals_for_day(
+            &today,
+            total_rx,
+            total_tx,
+            recorded_secs,
+            recording_since_ms,
+            per_app,
+        )
+    }
+
+    /// Clears today's global and per-app ledger while preserving all previous calendar days.
+    pub fn reset_today_totals(&self, now_ms: i64) -> Result<String> {
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let mut conn = self.lock_conn();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM daily_app_totals WHERE day = ?1", params![&today])?;
+        tx.execute(
+            "INSERT INTO daily_totals (day, rx_bytes, tx_bytes, recorded_secs, recording_since_ms)
+             VALUES (?1, 0, 0, 0, ?2)
+             ON CONFLICT(day) DO UPDATE SET
+                rx_bytes = 0,
+                tx_bytes = 0,
+                recorded_secs = 0,
+                recording_since_ms = excluded.recording_since_ms",
+            params![&today, now_ms],
+        )?;
+        tx.commit()?;
+        Ok(today)
+    }
+
+    /// Appends a batch of enriched events in a single SQLite transaction (+ optional daily JSONL).
     pub fn append_batch(&self, entries: &[TrafficLogEntry]) -> Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
 
-        let mut conn = self.conn.lock().expect("sqlite lock");
+        let mut conn = self.lock_conn();
         let tx = conn.transaction()?;
         {
             let mut stmt = tx.prepare_cached(
@@ -199,13 +333,14 @@ impl TrafficLogStore {
         tx.commit()?;
         drop(conn);
 
-        // Append to daily rotating JSONL file
-        let today = Local::now().format("%Y-%m-%d").to_string();
-        let jsonl_path = self.log_dir.join(format!("flowlens-{}.jsonl", today));
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(jsonl_path) {
-            for e in entries {
-                if let Ok(line) = serde_json::to_string(e) {
-                    let _ = writeln!(file, "{}", line);
+        if self.jsonl_archive_enabled.load(Ordering::Relaxed) {
+            let today = Local::now().format("%Y-%m-%d").to_string();
+            let jsonl_path = self.log_dir.join(format!("flowlens-{}.jsonl", today));
+            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(jsonl_path) {
+                for e in entries {
+                    if let Ok(line) = serde_json::to_string(e) {
+                        let _ = writeln!(file, "{}", line);
+                    }
                 }
             }
         }
@@ -215,7 +350,7 @@ impl TrafficLogStore {
 
     /// Queries persisted logs with structured filters + optional FTS5 / substring search.
     pub fn query(&self, params_in: &LogQueryParams) -> Result<LogQueryResponse> {
-        let conn = self.conn.lock().expect("sqlite lock");
+        let conn = self.lock_conn();
         let limit = params_in.limit.unwrap_or(200).min(1000) as i64;
         let offset = params_in.offset.unwrap_or(0) as i64;
 
@@ -250,8 +385,6 @@ impl TrafficLogStore {
             bind_vals.push(until.into());
         }
         if let Some(q) = params_in.q.as_deref().filter(|s| !s.trim().is_empty()) {
-            // Use case-insensitive LIKE for CJK + punctuation + domain substrings seamlessly,
-            // while FTS5 remains indexed for fast word lookups.
             where_clauses.push("LOWER(t.search_text) LIKE LOWER(?)".to_string());
             bind_vals.push(format!("%{}%", q.trim()).into());
         }
@@ -297,15 +430,71 @@ impl TrafficLogStore {
         })
     }
 
-    /// Prunes entries older than `retention_days` (or caps rows at 200_000 for bounded disk footprint).
+    /// Lightweight periodic background pruning (expires old entries + caps row count).
     pub fn prune_old(&self) -> Result<usize> {
-        let cutoff_ms = Utc::now().timestamp_millis() - self.retention_days * 86_400_000;
-        let conn = self.conn.lock().expect("sqlite lock");
-        let deleted = conn.execute(
+        let retention = self.retention_days.load(Ordering::Relaxed).max(1);
+        let cutoff_ms = Utc::now().timestamp_millis() - retention * 86_400_000;
+        let conn = self.lock_conn();
+        let mut deleted = conn.execute(
             "DELETE FROM traffic_logs WHERE timestamp_ms < ?1",
             params![cutoff_ms],
         )?;
+        deleted += trim_excess_rows(&conn, DEFAULT_MAX_LOG_ROWS)?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         Ok(deleted)
+    }
+
+    /// Full maintenance pass: prunes expired rows, enforces `max_rows` cap, removes expired
+    /// JSONL files, checkpoints WAL (`TRUNCATE`), and runs `VACUUM` to reclaim disk space.
+    pub fn compact_and_prune(
+        &self,
+        retention_days: i64,
+        max_rows: usize,
+    ) -> Result<MaintenanceResponse> {
+        let retention = retention_days.max(1);
+        self.retention_days.store(retention, Ordering::Relaxed);
+        let db_size_before_mb = self.db_size_mb();
+        let cutoff_ms = Utc::now().timestamp_millis() - retention * 86_400_000;
+
+        let (deleted_rows, remaining_rows) = {
+            let conn = self.lock_conn();
+            let mut deleted = conn.execute(
+                "DELETE FROM traffic_logs WHERE timestamp_ms < ?1",
+                params![cutoff_ms],
+            )?;
+            deleted += trim_excess_rows(&conn, max_rows)?;
+
+            conn.execute_batch(
+                "PRAGMA wal_checkpoint(TRUNCATE);
+                 VACUUM;
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )?;
+
+            let remaining = conn
+                .query_row("SELECT COUNT(*) FROM traffic_logs", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap_or(0)
+                .max(0) as usize;
+            (deleted, remaining)
+        };
+
+        prune_old_jsonl_files(&self.log_dir, retention);
+        let db_size_after_mb = self.db_size_mb();
+        let message = format!(
+            "维护完成：已清理 {} 条记录，剩余 {} 条，数据库体积 {:.2} MB -> {:.2} MB",
+            deleted_rows, remaining_rows, db_size_before_mb, db_size_after_mb
+        );
+
+        Ok(MaintenanceResponse {
+            ok: true,
+            pruned_rows: deleted_rows,
+            remaining_rows,
+            before_size_mb: db_size_before_mb,
+            after_size_mb: db_size_after_mb,
+            db_size_mb: db_size_after_mb,
+            message,
+        })
     }
 
     /// Exports queried logs as UTF-8 BOM CSV, JSONL, or human-readable Markdown report.
@@ -353,7 +542,6 @@ impl TrafficLogStore {
                 Ok((out, "text/markdown; charset=utf-8"))
             }
             _ => {
-                // UTF-8 BOM so Windows Excel opens Chinese characters cleanly without mojibake.
                 let mut out = String::from("\u{FEFF}时间,事件类型,去向策略,进程名,应用名称,协议,目标主机,端口,服务名称,人话摘要,命中规则,下行字节,上行字节,地区,风险等级\n");
                 for item in &res.items {
                     let row = [
@@ -381,6 +569,75 @@ impl TrafficLogStore {
                     out.push('\n');
                 }
                 Ok((out, "text/csv; charset=utf-8"))
+            }
+        }
+    }
+}
+
+fn ensure_daily_totals_columns(conn: &Connection) -> Result<()> {
+    let mut has_recorded_secs = false;
+    let mut has_recording_since_ms = false;
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(daily_totals)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for col in rows.flatten() {
+            if col == "recorded_secs" {
+                has_recorded_secs = true;
+            } else if col == "recording_since_ms" {
+                has_recording_since_ms = true;
+            }
+        }
+    }
+    if !has_recorded_secs {
+        conn.execute(
+            "ALTER TABLE daily_totals ADD COLUMN recorded_secs INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !has_recording_since_ms {
+        conn.execute(
+            "ALTER TABLE daily_totals ADD COLUMN recording_since_ms INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn trim_excess_rows(conn: &Connection, max_rows: usize) -> Result<usize> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM traffic_logs", [], |r| r.get(0))?;
+    if count as usize <= max_rows {
+        return Ok(0);
+    }
+    let deleted = conn.execute(
+        "DELETE FROM traffic_logs
+         WHERE seq NOT IN (
+             SELECT seq FROM traffic_logs ORDER BY seq DESC LIMIT ?1
+         )",
+        params![max_rows as i64],
+    )?;
+    Ok(deleted)
+}
+
+fn prune_old_jsonl_files(log_dir: &Path, retention_days: i64) {
+    let Ok(entries) = fs::read_dir(log_dir) else {
+        return;
+    };
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(
+            (retention_days.max(1) as u64) * 86_400,
+        ))
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if let Ok(modified) = meta.modified() {
+                if modified < cutoff {
+                    let _ = fs::remove_file(&path);
+                }
             }
         }
     }
@@ -414,10 +671,10 @@ mod tests {
     use super::*;
     use flowlens_proto::*;
 
-    fn sample_entry(id: &str, host: &str, policy: PolicyAction) -> TrafficLogEntry {
+    fn sample_entry(id: &str, host: &str, policy: PolicyAction, ts_ms: i64) -> TrafficLogEntry {
         TrafficLogEntry {
             id: id.to_string(),
-            timestamp_ms: Utc::now().timestamp_millis(),
+            timestamp_ms: ts_ms,
             kind: LogEventKind::ProxyRoute,
             protocol: Protocol::Tcp,
             status: FlowStatus::Rejected,
@@ -466,16 +723,28 @@ mod tests {
 
     #[test]
     fn writes_queries_and_exports_logs() {
-        let tmp = std::env::temp_dir().join(format!("flowlens_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        let tmp = std::env::temp_dir().join(format!(
+            "flowlens_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
         let db = tmp.join("test.db");
         let logs = tmp.join("logs");
+        let now = Utc::now().timestamp_millis();
         let store = TrafficLogStore::open(&db, &logs, 14).expect("open store");
         store
             .append_batch(&[
-                sample_entry("e1", "play.googleapis.com", PolicyAction::Reject),
-                sample_entry("e2", "github.com", PolicyAction::Proxy),
+                sample_entry("e1", "play.googleapis.com", PolicyAction::Reject, now),
+                sample_entry("e2", "github.com", PolicyAction::Proxy, now),
             ])
             .expect("append");
+
+        // JSONL archive is disabled by default -> no jsonl file written
+        let jsonl_count = fs::read_dir(&logs)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("jsonl"))
+            .count();
+        assert_eq!(jsonl_count, 0);
 
         let res = store
             .query(&LogQueryParams {
@@ -491,6 +760,103 @@ mod tests {
         assert!(mime.starts_with("text/csv"));
         assert!(csv.starts_with('\u{FEFF}'));
         assert!(csv.contains("play.googleapis.com"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn migrates_legacy_daily_totals_and_resets_today_only() {
+        let tmp = std::env::temp_dir().join(format!(
+            "flowlens_migrate_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let db = tmp.join("legacy.db");
+        let logs = tmp.join("logs");
+
+        // Create legacy table without recorded_secs / recording_since_ms
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE daily_totals (
+                    day TEXT PRIMARY KEY,
+                    rx_bytes INTEGER NOT NULL DEFAULT 0,
+                    tx_bytes INTEGER NOT NULL DEFAULT 0
+                 );
+                 INSERT INTO daily_totals (day, rx_bytes, tx_bytes) VALUES ('2025-01-01', 1000, 500);",
+            )
+            .unwrap();
+        }
+
+        let store = TrafficLogStore::open(&db, &logs, 7).expect("open & migrate");
+        let mut apps = HashMap::new();
+        apps.insert("chrome.exe".to_string(), (4096, 1024));
+        store
+            .save_today_totals(4096, 1024, 320, 1_700_000_000_000, &apps)
+            .expect("save today");
+
+        let loaded = store.load_today_totals();
+        assert_eq!(loaded.rx_bytes, 4096);
+        assert_eq!(loaded.recorded_secs, 320);
+        assert_eq!(loaded.recording_since_ms, 1_700_000_000_000);
+        assert_eq!(loaded.per_app.get("chrome.exe"), Some(&(4096, 1024)));
+
+        let reset_ts = 1_700_000_999_000;
+        let _day = store.reset_today_totals(reset_ts).expect("reset today");
+        let after_reset = store.load_today_totals();
+        assert_eq!(after_reset.rx_bytes, 0);
+        assert_eq!(after_reset.tx_bytes, 0);
+        assert_eq!(after_reset.recorded_secs, 0);
+        assert_eq!(after_reset.recording_since_ms, reset_ts);
+        assert!(after_reset.per_app.is_empty());
+
+        // Historical date remains intact
+        let hist = store.load_totals_for_day("2025-01-01");
+        assert_eq!(hist.rx_bytes, 1000);
+        assert_eq!(hist.tx_bytes, 500);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn compacts_and_prunes_expired_and_excess_rows() {
+        let tmp = std::env::temp_dir().join(format!(
+            "flowlens_maint_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let db = tmp.join("maint.db");
+        let logs = tmp.join("logs");
+        let store = TrafficLogStore::open(&db, &logs, 7).expect("open store");
+        store.set_jsonl_archive_enabled(true);
+
+        let now = Utc::now().timestamp_millis();
+        let old_ts = now - 15 * 86_400_000; // 15 days ago
+        let mut batch = Vec::new();
+        for i in 0..5 {
+            batch.push(sample_entry(
+                &format!("old-{}", i),
+                "old.example.com",
+                PolicyAction::Direct,
+                old_ts,
+            ));
+        }
+        for i in 0..10 {
+            batch.push(sample_entry(
+                &format!("new-{}", i),
+                "new.example.com",
+                PolicyAction::Proxy,
+                now + i,
+            ));
+        }
+        store.append_batch(&batch).expect("append");
+        assert_eq!(store.log_row_count(), 15);
+
+        // Keep 7 days & max 6 rows -> deletes 5 expired + 4 oldest remaining = 9 deleted, 6 remaining
+        let res = store.compact_and_prune(7, 6).expect("compact");
+        assert!(res.ok);
+        assert_eq!(res.pruned_rows, 9);
+        assert_eq!(res.remaining_rows, 6);
+        assert_eq!(store.log_row_count(), 6);
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -1,4 +1,12 @@
-import { Activity, BarChart3, GitFork, Globe2, ScrollText, ShieldCheck } from "lucide-react";
+import {
+  Activity,
+  BarChart3,
+  GitFork,
+  Globe2,
+  ScrollText,
+  Settings,
+  ShieldCheck,
+} from "lucide-react";
 import type { ActiveLens } from "../types/flowlens";
 
 interface LeftRailProps {
@@ -7,61 +15,41 @@ interface LeftRailProps {
   onSelectLens: (lens: ActiveLens) => void;
 }
 
-const NAV_ITEMS: { id: ActiveLens; label: string; icon: typeof GitFork }[] = [
-  { id: "ranking", label: "应用排行", icon: BarChart3 },
-  { id: "sankey", label: "流向河", icon: GitFork },
-  { id: "logs", label: "日志中心", icon: ScrollText },
-  { id: "swimlanes", label: "时空泳道", icon: Activity },
-  { id: "globe", label: "全球航线", icon: Globe2 },
-  { id: "rules", label: "规则防护", icon: ShieldCheck },
+const PRIMARY_ITEMS: { id: ActiveLens; label: string; shortLabel: string; shortcut: string; icon: typeof GitFork }[] = [
+  { id: "ranking", label: "应用排行", shortLabel: "排行", shortcut: "1", icon: BarChart3 },
+  { id: "sankey", label: "流向河", shortLabel: "流向", shortcut: "2", icon: GitFork },
+  { id: "logs", label: "日志中心", shortLabel: "日志", shortcut: "3", icon: ScrollText },
+  { id: "swimlanes", label: "时空泳道", shortLabel: "泳道", shortcut: "4", icon: Activity },
+  { id: "globe", label: "全球航线", shortLabel: "航线", shortcut: "5", icon: Globe2 },
+  { id: "rules", label: "规则防护", shortLabel: "规则", shortcut: "6", icon: ShieldCheck },
 ];
 
 export function LeftRail({ activeLens, anomalyCount, onSelectLens }: LeftRailProps) {
+  const settingsActive = activeLens === "settings";
+
   return (
     <nav className="fl-rail" aria-label="主视图切换">
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "inherit",
-          alignItems: "center",
-          gap: 6,
-          width: "100%",
-          justifyContent: "center",
-        }}
-      >
-        {NAV_ITEMS.map((item) => {
+      <div className="fl-rail-group">
+        {PRIMARY_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activeLens === item.id;
           return (
             <button
               key={item.id}
               type="button"
+              className="fl-rail-btn"
+              data-active={active}
               onClick={() => onSelectLens(item.id)}
-              title={item.label}
+              title={`${item.label} (快捷键 ${item.shortcut})`}
               aria-label={item.label}
               aria-current={active ? "page" : undefined}
-              style={{
-                position: "relative",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 3,
-                width: 50,
-                height: 46,
-                borderRadius: "var(--radius-inner)",
-                border: active ? "1px solid var(--border-strong)" : "1px solid transparent",
-                background: active ? "var(--bg-active)" : "transparent",
-                color: active ? "var(--text-primary)" : "var(--text-muted)",
-                boxShadow: active ? "var(--specular-top)" : "none",
-                cursor: "pointer",
-                transition:
-                  "background-color 150ms ease, color 150ms ease, border-color 150ms ease, transform 140ms var(--ease-out)",
-              }}
             >
               <Icon size={17} strokeWidth={active ? 2 : 1.65} />
-              <span style={{ fontSize: 11, fontWeight: active ? 600 : 500, lineHeight: 1 }}>
+              <span className="fl-rail-label-full" style={{ fontSize: 11, fontWeight: active ? 600 : 500, lineHeight: 1 }}>
                 {item.label}
+              </span>
+              <span className="fl-rail-label-short" style={{ fontWeight: active ? 600 : 500 }}>
+                {item.shortLabel}
               </span>
               {item.id === "logs" && anomalyCount > 0 && (
                 <span
@@ -80,6 +68,23 @@ export function LeftRail({ activeLens, anomalyCount, onSelectLens }: LeftRailPro
             </button>
           );
         })}
+      </div>
+
+      <div className="fl-rail-bottom">
+        <button
+          type="button"
+          className="fl-rail-btn"
+          data-active={settingsActive}
+          onClick={() => onSelectLens("settings")}
+          title="设置 (快捷键 7)"
+          aria-label="设置"
+          aria-current={settingsActive ? "page" : undefined}
+        >
+          <Settings size={17} strokeWidth={settingsActive ? 2 : 1.65} />
+          <span style={{ fontSize: 11, fontWeight: settingsActive ? 600 : 500, lineHeight: 1 }}>
+            设置
+          </span>
+        </button>
       </div>
     </nav>
   );

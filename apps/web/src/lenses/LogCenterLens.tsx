@@ -59,13 +59,16 @@ export function LogCenterLens({
     }
   }, [initialSearch]);
 
-  // Instant keyboard pause/resume via Space (zero animation per Emil high-frequency rule)
+  // Instant keyboard pause/resume via Space
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const tag = document.activeElement?.tagName;
       if (
         e.code === "Space" &&
-        document.activeElement?.tagName !== "INPUT" &&
-        document.activeElement?.tagName !== "TEXTAREA"
+        tag !== "INPUT" &&
+        tag !== "TEXTAREA" &&
+        tag !== "SELECT" &&
+        !(document.activeElement as HTMLElement | null)?.isContentEditable
       ) {
         e.preventDefault();
         setPaused((prev) => {
@@ -193,6 +196,7 @@ export function LogCenterLens({
   return (
     <section
       aria-label="实时流量去向日志与审计中心"
+      className="fl-view-enter"
       style={{
         flex: 1,
         minHeight: 0,
@@ -254,7 +258,7 @@ export function LogCenterLens({
           ))}
         </div>
 
-        {/* Search box preserving Clash Verge's Aa / ab / .* precision toggles */}
+        {/* Search box preserving Aa / ab / .* precision toggles */}
         <div
           style={{
             flex: 1,
@@ -297,7 +301,7 @@ export function LogCenterLens({
               fontWeight: 600,
               cursor: "pointer",
               background: caseSensitive ? "var(--bg-active)" : "transparent",
-              color: caseSensitive ? "var(--flow-rx-shift)" : "var(--text-muted)",
+              color: caseSensitive ? "var(--flow-rx-base)" : "var(--text-muted)",
             }}
           >
             Aa
@@ -314,7 +318,7 @@ export function LogCenterLens({
               fontWeight: 600,
               cursor: "pointer",
               background: wholeWord ? "var(--bg-active)" : "transparent",
-              color: wholeWord ? "var(--flow-rx-shift)" : "var(--text-muted)",
+              color: wholeWord ? "var(--flow-rx-base)" : "var(--text-muted)",
             }}
           >
             ab
@@ -331,7 +335,7 @@ export function LogCenterLens({
               fontWeight: 600,
               cursor: "pointer",
               background: useRegex ? "var(--bg-active)" : "transparent",
-              color: useRegex ? "var(--flow-rx-shift)" : "var(--text-muted)",
+              color: useRegex ? "var(--flow-rx-base)" : "var(--text-muted)",
             }}
           >
             .*
@@ -342,8 +346,8 @@ export function LogCenterLens({
           type="button"
           className="fl-btn"
           style={{
-            borderColor: collapseDupes ? "var(--flow-rx-shift)" : undefined,
-            color: collapseDupes ? "var(--flow-rx-shift)" : undefined,
+            borderColor: collapseDupes ? "var(--flow-rx-base)" : undefined,
+            color: collapseDupes ? "var(--flow-rx-base)" : undefined,
           }}
           onClick={() => setCollapseDupes((v) => !v)}
           title="合并短时间相同进程与目标的重复刷屏日志"
@@ -495,6 +499,8 @@ export function LogCenterLens({
               return (
                 <div key={row.key} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
                   <div
+                    className="fl-row-hover"
+                    data-active={isSelected}
                     onClick={() => onSelectLog(e)}
                     style={{
                       display: "grid",
@@ -504,7 +510,6 @@ export function LogCenterLens({
                       alignItems: "center",
                       cursor: "pointer",
                       background: isSelected ? "var(--bg-active)" : "transparent",
-                      transition: "background-color 140ms ease",
                     }}
                   >
                     {/* Col 1: Time + Collapse ×N */}
@@ -681,12 +686,14 @@ export function LogCenterLens({
                             }}
                           >
                             <span
+                              className="fl-bar-smooth"
                               style={{
                                 width: `${Math.min(100, rxPct)}%`,
                                 background: "var(--flow-rx-shift)",
                               }}
                             />
                             <span
+                              className="fl-bar-smooth"
                               style={{
                                 width: `${Math.min(100, txPct)}%`,
                                 background: "var(--flow-tx-base)",
@@ -761,10 +768,14 @@ export function LogCenterLens({
         >
           <span>
             显示 {rows.length} 条记录
-            {sourceMode === "history" ? `（历史总命中 ${historyTotal} 条）` : paused ? "（已冻结滚屏，按 Space 恢复）" : "（实时流跟随中）"}
+            {sourceMode === "history"
+              ? `（历史总命中 ${historyTotal} 条）`
+              : paused
+                ? "（已冻结滚屏，按 Space 恢复）"
+                : "（实时流跟随中）"}
           </span>
           <span className="hidden md:inline mono" style={{ color: "var(--text-muted)" }}>
-            {logDir ? `归档目录 ${logDir}` : "本地 SQLite FTS5 + 按天 JSONL 归档"}
+            {logDir ? `归档目录 ${logDir}` : "本地 SQLite FTS5 审计库"}
           </span>
         </div>
       </div>

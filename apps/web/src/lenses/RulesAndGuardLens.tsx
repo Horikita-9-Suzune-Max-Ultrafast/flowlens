@@ -71,6 +71,7 @@ export function RulesAndGuardLens({
   return (
     <section
       aria-label="规则与防护管理台"
+      className="fl-view-enter"
       style={{
         flex: 1,
         minHeight: 0,
@@ -159,12 +160,12 @@ export function RulesAndGuardLens({
           </label>
 
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-            <button type="submit" className="fl-btn">
+            <button type="submit" className="fl-btn fl-btn-primary">
               <Save size={14} />
               保存并重连
             </button>
             {proxySavedMsg && (
-              <span style={{ fontSize: 12, color: "var(--flow-rx-shift)" }}>{proxySavedMsg}</span>
+              <span style={{ fontSize: 12, color: "var(--flow-rx-base)" }}>{proxySavedMsg}</span>
             )}
           </div>
         </form>
@@ -280,6 +281,7 @@ export function RulesAndGuardLens({
             style={{
               height: 30,
               width: 240,
+              maxWidth: "100%",
               padding: "0 10px",
               borderRadius: "var(--radius-control)",
               border: "1px solid var(--border-subtle)",
@@ -293,7 +295,7 @@ export function RulesAndGuardLens({
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
             gap: 10,
           }}
         >

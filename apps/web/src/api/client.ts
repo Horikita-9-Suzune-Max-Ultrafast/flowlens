@@ -1,17 +1,46 @@
 import type {
   AiExplainResponse,
+  AppSettings,
+  DesktopStatus,
   FirewallRuleItem,
   FlowSnapshotFrame,
   LogEventKind,
   LogQueryResponse,
+  MaintenanceResponse,
   PolicyAction,
+  ResetTodayResponse,
+  RuntimeMetrics,
   SemanticRuleInfo,
   TimelineBucket,
 } from "../types/flowlens";
 
 const DEFAULT_DEV_TOKEN = "flowlens-dev-local-token";
 
-function isTauriDesktop(): boolean {
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  theme: "light",
+  rateUnit: "bytes",
+  motionMode: "smooth",
+  ecgSmoothing: "balanced",
+  activeIntervalMs: 1000,
+  backgroundIntervalMs: 2000,
+  closeToTray: true,
+  trayDestroyWebview: true,
+  launchAtStartup: false,
+  logRetentionDays: 7,
+  jsonlArchiveEnabled: false,
+};
+
+interface TauriInternals {
+  invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  transformCallback?: (callback: (payload: unknown) => void, once?: boolean) => number;
+}
+
+function getTauriInternals(): TauriInternals | null {
+  if (typeof window === "undefined") return null;
+  return (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__ ?? null;
+}
+
+export function isTauriDesktop(): boolean {
   return (
     typeof window !== "undefined" &&
     ("__TAURI_INTERNALS__" in window || window.location.hostname === "tauri.localhost")
@@ -45,21 +74,90 @@ function authHeaders(): HeadersInit {
   };
 }
 
+/**
+ * Safely subscribes to a Tauri v2 window/app event via `__TAURI_INTERNALS__` without
+ * requiring `@tauri-apps/api` bundle overhead. No-ops gracefully in ordinary browsers.
+ */
+function listenTauriEvent(event: string, handler: () => void): () => void {
+  const internals = getTauriInternals();
+  if (!internals?.invoke || !internals?.transformCallback) {
+    return () => {};
+  }
+  let eventId: number | null = null;
+  let disposed = false;
+
+  try {
+    const cbId = internals.transformCallback(() => {
+      if (!disposed) handler();
+    });
+    internals
+      .invoke<number>("plugin:event|listen", {
+        event,
+        target: { kind: "Any" },
+        handler: cbId,
+      })
+      .then((id) => {
+        if (disposed) {
+          internals.invoke?.("plugin:event|unlisten", { event, eventId: id }).catch(() => {});
+        } else {
+          eventId = id;
+        }
+      })
+      .catch(() => {
+        // Event plugin permission unavailable; fallback to document.visibilitychange
+      });
+  } catch {
+    // Ignore in browser mode
+  }
+
+  return () => {
+    disposed = true;
+    if (eventId !== null) {
+      internals.invoke?.("plugin:event|unlisten", { event, eventId }).catch(() => {});
+    }
+  };
+}
+
+/**
+ * Visibility-aware lightweight WebSocket stream.
+ * Automatically suspends and closes WS when the page is hidden or Tauri minimizes
+ * to tray (`flowlens://window-hidden`), allowing `flowlens-server` to drop into
+ * ultra-low-CPU background collection mode; reconnects immediately when visible again.
+ */
 export function createStreamSocket(
   onFrame: (frame: FlowSnapshotFrame) => void,
   onStatus: (connected: boolean) => void
 ): () => void {
   let ws: WebSocket | null = null;
   let closed = false;
+  let suspended = typeof document !== "undefined" && document.hidden;
   let timer: number | undefined;
 
-  const connect = () => {
-    if (closed) return;
-    const url = `${wsOrigin()}/ws/stream?token=${encodeURIComponent(getAuthToken())}`;
-    ws = new WebSocket(url);
+  const clearReconnect = () => {
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+  };
 
-    ws.onopen = () => onStatus(true);
-    ws.onmessage = (ev) => {
+  const connect = () => {
+    if (closed || suspended) return;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    clearReconnect();
+
+    const url = `${wsOrigin()}/ws/stream?token=${encodeURIComponent(getAuthToken())}`;
+    const socket = new WebSocket(url);
+    ws = socket;
+
+    socket.onopen = () => {
+      if (ws === socket && !closed && !suspended) {
+        onStatus(true);
+      }
+    };
+    socket.onmessage = (ev) => {
+      if (closed || suspended) return;
       try {
         const frame = JSON.parse(ev.data) as FlowSnapshotFrame;
         onFrame(frame);
@@ -67,22 +165,66 @@ export function createStreamSocket(
         // Ignore malformed frame
       }
     };
-    ws.onclose = () => {
+    socket.onclose = () => {
+      if (ws === socket) {
+        ws = null;
+      }
       onStatus(false);
-      if (!closed) {
+      if (!closed && !suspended) {
+        clearReconnect();
         timer = window.setTimeout(connect, 1200);
       }
     };
-    ws.onerror = () => {
-      ws?.close();
+    socket.onerror = () => {
+      socket.close();
     };
   };
 
-  connect();
+  const suspend = () => {
+    if (suspended) return;
+    suspended = true;
+    clearReconnect();
+    if (ws) {
+      const active = ws;
+      ws = null;
+      active.close();
+    }
+    onStatus(false);
+  };
+
+  const resume = () => {
+    if (closed) return;
+    if (!suspended && ws && ws.readyState === WebSocket.OPEN) return;
+    suspended = false;
+    connect();
+  };
+
+  const onVisibilityChange = () => {
+    if (document.hidden) {
+      suspend();
+    } else {
+      resume();
+    }
+  };
+
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  const unlistenHidden = listenTauriEvent("flowlens://window-hidden", suspend);
+  const unlistenShown = listenTauriEvent("flowlens://window-shown", resume);
+
+  if (!suspended) {
+    connect();
+  }
+
   return () => {
     closed = true;
-    if (timer) window.clearTimeout(timer);
-    ws?.close();
+    clearReconnect();
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    unlistenHidden();
+    unlistenShown();
+    if (ws) {
+      ws.close();
+      ws = null;
+    }
   };
 }
 
@@ -90,6 +232,108 @@ export async function fetchTimeline(): Promise<TimelineBucket[]> {
   const res = await fetch(`${apiBase()}/api/v1/timeline`, { headers: authHeaders() });
   if (!res.ok) return [];
   return res.json();
+}
+
+export async function fetchSettings(): Promise<AppSettings> {
+  const res = await fetch(`${apiBase()}/api/v1/settings`, { headers: authHeaders() });
+  if (!res.ok) return { ...DEFAULT_APP_SETTINGS };
+  const data = (await res.json()) as Partial<AppSettings>;
+  return { ...DEFAULT_APP_SETTINGS, ...data };
+}
+
+export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
+  const res = await fetch(`${apiBase()}/api/v1/settings`, {
+    method: "POST",
+    headers: authHeaders(),
+    body: JSON.stringify(settings),
+  });
+  if (!res.ok) {
+    throw new Error((await res.text()) || "保存配置失败");
+  }
+  const data = (await res.json()) as Partial<AppSettings>;
+  return { ...DEFAULT_APP_SETTINGS, ...settings, ...data };
+}
+
+export async function fetchRuntimeMetrics(): Promise<RuntimeMetrics> {
+  const res = await fetch(`${apiBase()}/api/v1/stats/runtime`, { headers: authHeaders() });
+  if (!res.ok) {
+    throw new Error("获取采集引擎运行指标失败");
+  }
+  return res.json();
+}
+
+export async function resetTodayTotals(): Promise<ResetTodayResponse> {
+  const res = await fetch(`${apiBase()}/api/v1/totals/reset`, {
+    method: "POST",
+    headers: authHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error((await res.text()) || "重置今日统计失败");
+  }
+  return res.json();
+}
+
+export async function runLogMaintenance(): Promise<MaintenanceResponse> {
+  const res = await fetch(`${apiBase()}/api/v1/logs/maintenance`, {
+    method: "POST",
+    headers: authHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error((await res.text()) || "执行数据库维护失败");
+  }
+  return res.json();
+}
+
+export async function getDesktopStatus(): Promise<DesktopStatus> {
+  const internals = getTauriInternals();
+  if (!internals?.invoke) {
+    return {
+      isTauri: false,
+      launchAtStartup: false,
+      closeToTray: true,
+      trayDestroyWebview: true,
+    };
+  }
+  try {
+    const status = await internals.invoke<DesktopStatus>("get_desktop_status");
+    return {
+      isTauri: true,
+      launchAtStartup: Boolean(status?.launchAtStartup),
+      closeToTray: status?.closeToTray ?? true,
+      trayDestroyWebview: status?.trayDestroyWebview ?? true,
+    };
+  } catch {
+    return {
+      isTauri: isTauriDesktop(),
+      launchAtStartup: false,
+      closeToTray: true,
+      trayDestroyWebview: true,
+    };
+  }
+}
+
+export async function applyDesktopPrefs(prefs: {
+  launchAtStartup: boolean;
+  closeToTray: boolean;
+  trayDestroyWebview: boolean;
+}): Promise<{ applied: boolean; error?: string }> {
+  const internals = getTauriInternals();
+  if (!internals?.invoke) {
+    return { applied: false };
+  }
+  try {
+    await internals.invoke("apply_desktop_prefs", {
+      launchAtStartup: prefs.launchAtStartup,
+      closeToTray: prefs.closeToTray,
+      trayDestroyWebview: prefs.trayDestroyWebview,
+    });
+    return { applied: true };
+  } catch (err) {
+    return {
+      applied: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 export async function queryLogs(params: {

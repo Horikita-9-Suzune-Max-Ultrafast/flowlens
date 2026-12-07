@@ -1,12 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import type { GlobeArc, TrafficLogEntry } from "../types/flowlens";
+import type {
+  GlobeArc,
+  MotionMode,
+  RateUnit,
+  ResolvedTheme,
+  TrafficLogEntry,
+} from "../types/flowlens";
 import { formatRate, policyLabel } from "../utils/format";
 
 interface GlobalGlobeLensProps {
   arcs: GlobeArc[];
   logs: TrafficLogEntry[];
-  theme: "dark" | "light";
+  theme: ResolvedTheme;
+  rateUnit?: RateUnit;
+  motionMode?: MotionMode;
   onSelectFlow: (entry: TrafficLogEntry) => void;
 }
 
@@ -43,17 +51,22 @@ function buildArcPoints(
 
 /**
  * Lazy-loaded Three.js 3D Global Flow Arcs lens.
- * Initializes WebGLRenderer ONCE per mount/theme and incrementally updates only `arcsGroup`
- * when new WebSocket frames arrive; strictly disposes every WebGL resource on unmount.
+ * - Initializes WebGLRenderer ONCE per mount/theme and incrementally updates only `arcsGroup`.
+ * - Strictly pauses requestAnimationFrame whenever `document.hidden` is true (0% GPU in background).
+ * - In `minimal` motion mode or OS reduced-motion, renders on demand without continuous spinning.
+ * - Strictly disposes every WebGL resource on unmount.
  */
 export default function GlobalGlobeLens({
   arcs,
   logs,
   theme,
+  rateUnit = "bytes",
+  motionMode = "smooth",
   onSelectFlow,
 }: GlobalGlobeLensProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const arcsGroupRef = useRef<THREE.Group | null>(null);
+  const renderOnceRef = useRef<(() => void) | null>(null);
   const arcDisposablesRef = useRef<{ dispose: () => void }[]>([]);
   const [selectedArc, setSelectedArc] = useState<GlobeArc | null>(null);
 
@@ -84,12 +97,14 @@ export default function GlobalGlobeLens({
     }
   }, [arcs, selectedArc]);
 
-  // 1. Mount WebGL scene & globe ONCE per lens entry or theme switch
+  // 1. Mount WebGL scene & globe ONCE per lens entry, theme, or motion mode
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reducedMotion =
+      motionMode === "minimal" ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const isDark = theme === "dark";
 
     const scene = new THREE.Scene();
@@ -107,7 +122,7 @@ export default function GlobalGlobeLens({
       preserveDrawingBuffer: true,
       powerPreference: "default",
     });
-    renderer.setClearColor(isDark ? 0x0b0d11 : 0xf5f7fa, 1);
+    renderer.setClearColor(isDark ? 0x0b0d11 : 0xf7f8fa, 1);
     renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
     renderer.setSize(Math.max(1, container.clientWidth), Math.max(1, container.clientHeight));
     container.innerHTML = "";
@@ -119,21 +134,21 @@ export default function GlobalGlobeLens({
     globeGroup.rotation.x = 0.28;
     scene.add(globeGroup);
 
-    // Core matte sphere
+    // Core ceramic / slate matte sphere calibrated for Precision White & Deep Graphite
     const coreGeo = new THREE.SphereGeometry(GLOBE_RADIUS * 0.992, 48, 48);
     const coreMat = new THREE.MeshBasicMaterial({
-      color: isDark ? 0x131822 : 0xe4eaf3,
+      color: isDark ? 0x131822 : 0xe9eef6,
     });
     staticDisposables.push(coreGeo, coreMat);
     globeGroup.add(new THREE.Mesh(coreGeo, coreMat));
 
-    // Meridian/parallel wireframe
+    // Meridian/parallel optical wireframe
     const wireGeo = new THREE.SphereGeometry(GLOBE_RADIUS, 24, 16);
     const wireMat = new THREE.MeshBasicMaterial({
       color: isDark ? 0x475569 : 0x94a3b8,
       wireframe: true,
       transparent: true,
-      opacity: isDark ? 0.22 : 0.3,
+      opacity: isDark ? 0.22 : 0.34,
     });
     staticDisposables.push(wireGeo, wireMat);
     globeGroup.add(new THREE.Mesh(wireGeo, wireMat));
@@ -153,10 +168,10 @@ export default function GlobalGlobeLens({
     const dotGeo = new THREE.BufferGeometry();
     dotGeo.setAttribute("position", new THREE.BufferAttribute(dotPositions, 3));
     const dotMat = new THREE.PointsMaterial({
-      color: isDark ? 0x7dd3fc : 0x475569,
+      color: isDark ? 0x7dd3fc : 0x334155,
       size: 0.022,
       transparent: true,
-      opacity: isDark ? 0.42 : 0.38,
+      opacity: isDark ? 0.42 : 0.36,
     });
     staticDisposables.push(dotGeo, dotMat);
     globeGroup.add(new THREE.Points(dotGeo, dotMat));
@@ -172,12 +187,64 @@ export default function GlobalGlobeLens({
     let lastY = 0;
     let velX = 0;
     let velY = 0;
+    let rafId = 0;
+
+    const renderOnce = () => {
+      renderer.render(scene, camera);
+    };
+    renderOnceRef.current = renderOnce;
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const renderLoop = () => {
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
+      if (!dragging) {
+        if (!reducedMotion) {
+          globeGroup.rotation.y += 0.0013 + velX;
+        } else {
+          globeGroup.rotation.y += velX;
+        }
+        velX *= 0.92;
+        velY *= 0.92;
+      }
+      renderer.render(scene, camera);
+
+      if (reducedMotion && !dragging && Math.abs(velX) < 0.0001 && Math.abs(velY) < 0.0001) {
+        rafId = 0;
+        return;
+      }
+      rafId = requestAnimationFrame(renderLoop);
+    };
+
+    const startLoop = () => {
+      if (document.hidden || rafId !== 0) return;
+      rafId = requestAnimationFrame(renderLoop);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopLoop();
+      } else if (!reducedMotion) {
+        startLoop();
+      } else {
+        renderOnce();
+      }
+    };
 
     const onPointerDown = (e: PointerEvent) => {
       dragging = true;
       lastX = e.clientX;
       lastY = e.clientY;
       renderer.domElement.setPointerCapture(e.pointerId);
+      startLoop();
     };
     const onPointerMove = (e: PointerEvent) => {
       if (!dragging) return;
@@ -189,6 +256,7 @@ export default function GlobalGlobeLens({
       velY = dy * 0.004;
       globeGroup.rotation.y += velX;
       globeGroup.rotation.x = Math.max(-0.9, Math.min(0.9, globeGroup.rotation.x + velY));
+      if (reducedMotion) renderOnce();
     };
     const onPointerUp = (e: PointerEvent) => {
       dragging = false;
@@ -202,6 +270,7 @@ export default function GlobalGlobeLens({
     renderer.domElement.addEventListener("pointerdown", onPointerDown);
     renderer.domElement.addEventListener("pointermove", onPointerMove);
     renderer.domElement.addEventListener("pointerup", onPointerUp);
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     const ro = new ResizeObserver(() => {
       if (!container) return;
@@ -210,26 +279,23 @@ export default function GlobalGlobeLens({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      renderOnce();
     });
     ro.observe(container);
 
-    let rafId = 0;
-    const renderLoop = () => {
-      if (!dragging) {
-        if (!reducedMotion) {
-          globeGroup.rotation.y += 0.0014 + velX;
-        }
-        velX *= 0.92;
-        velY *= 0.92;
+    if (!document.hidden) {
+      if (reducedMotion) {
+        renderOnce();
+      } else {
+        startLoop();
       }
-      renderer.render(scene, camera);
-      rafId = requestAnimationFrame(renderLoop);
-    };
-    rafId = requestAnimationFrame(renderLoop);
+    }
 
     // STRICT GPU CLEANUP ON LENS EXIT
     return () => {
-      cancelAnimationFrame(rafId);
+      stopLoop();
+      renderOnceRef.current = null;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       ro.disconnect();
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("pointermove", onPointerMove);
@@ -248,7 +314,7 @@ export default function GlobalGlobeLens({
         renderer.domElement.parentNode.removeChild(renderer.domElement);
       }
     };
-  }, [theme]);
+  }, [theme, motionMode]);
 
   // 2. Incrementally update only arc geometries when flow targets change (no renderer rebuild!)
   const arcGeometryKey = useMemo(
@@ -295,9 +361,9 @@ export default function GlobalGlobeLens({
         );
         const geo1 = new THREE.BufferGeometry().setFromPoints(hop1Pts);
         const mat1 = new THREE.LineBasicMaterial({
-          color: 0xf59e0b,
+          color: isDark ? 0xf59e0b : 0xd97706,
           transparent: true,
-          opacity: 0.92,
+          opacity: isDark ? 0.92 : 0.96,
         });
         disposables.push(geo1, mat1);
         group.add(new THREE.Line(geo1, mat1));
@@ -311,9 +377,15 @@ export default function GlobalGlobeLens({
         );
         const geo2 = new THREE.BufferGeometry().setFromPoints(hop2Pts);
         const mat2 = new THREE.LineBasicMaterial({
-          color: isAlert ? 0xef4444 : isDark ? 0x22d3ee : 0x0284c7,
+          color: isAlert
+            ? isDark
+              ? 0xef4444
+              : 0xdc2626
+            : isDark
+              ? 0x22d3ee
+              : 0x0284c7,
           transparent: true,
-          opacity: 0.95,
+          opacity: 0.96,
         });
         disposables.push(geo2, mat2);
         group.add(new THREE.Line(geo2, mat2));
@@ -328,9 +400,15 @@ export default function GlobalGlobeLens({
         );
         const geo = new THREE.BufferGeometry().setFromPoints(pts);
         const mat = new THREE.LineBasicMaterial({
-          color: isAlert ? 0xef4444 : isDark ? 0x38bdf8 : 0x0369a1,
+          color: isAlert
+            ? isDark
+              ? 0xef4444
+              : 0xdc2626
+            : isDark
+              ? 0x38bdf8
+              : 0x1d4ed8,
           transparent: true,
-          opacity: 0.9,
+          opacity: isDark ? 0.9 : 0.92,
         });
         disposables.push(geo, mat);
         group.add(new THREE.Line(geo, mat));
@@ -348,28 +426,21 @@ export default function GlobalGlobeLens({
       const mGeo = new THREE.BufferGeometry();
       mGeo.setAttribute("position", new THREE.BufferAttribute(mPositions, 3));
       const mMat = new THREE.PointsMaterial({
-        color: isDark ? 0x38bdf8 : 0x0284c7,
-        size: 0.08,
+        color: isDark ? 0x38bdf8 : 0x1d4ed8,
+        size: 0.085,
       });
       disposables.push(mGeo, mMat);
       group.add(new THREE.Points(mGeo, mMat));
     }
 
     arcDisposablesRef.current = disposables;
+    renderOnceRef.current?.();
   }, [arcGeometryKey, theme]);
 
   return (
     <section
       aria-label="Three.js 3D 全球流向航线"
-      style={{
-        flex: 1,
-        minHeight: 0,
-        padding: "12px 16px",
-        display: "grid",
-        gridTemplateColumns: "minmax(0, 1fr) 300px",
-        gap: 14,
-        overflow: "hidden",
-      }}
+      className="fl-globe-split fl-view-enter"
     >
       <div
         className="surface-panel"
@@ -392,7 +463,7 @@ export default function GlobalGlobeLens({
         >
           <h1 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>全球流向航线</h1>
           <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>
-            拖拽旋转球体，琥珀弧表示代理中转跳，青蓝弧表示目标落地段，切离视图自动释放 GPU
+            拖拽旋转球体，琥珀弧表示代理中转跳，钴蓝弧表示目标落地段，隐藏或切离视图自动释放 GPU
           </div>
         </div>
 
@@ -424,7 +495,7 @@ export default function GlobalGlobeLens({
               {selectedArc.targetCountry}
             </div>
             <div className="tabular" style={{ marginTop: 4, color: "var(--flow-rx-shift)", fontWeight: 600 }}>
-              ↓ {formatRate(selectedArc.rxBps)} ↑ {formatRate(selectedArc.txBps)}
+              ↓ {formatRate(selectedArc.rxBps, rateUnit)} ↑ {formatRate(selectedArc.txBps, rateUnit)}
             </div>
           </div>
         )}
@@ -455,10 +526,13 @@ export default function GlobalGlobeLens({
                     style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5 }}
                   >
                     <span style={{ fontWeight: 500 }}>{r.country}</span>
-                    <span style={{ color: "var(--text-secondary)" }}>{formatRate(total)}</span>
+                    <span style={{ color: "var(--text-secondary)" }}>
+                      {formatRate(total, rateUnit)}
+                    </span>
                   </div>
                   <div style={{ height: 4, borderRadius: 2, background: "var(--bg-input)", overflow: "hidden" }}>
                     <div
+                      className="fl-bar-smooth"
                       style={{
                         width: `${pct}%`,
                         height: "100%",
@@ -481,6 +555,7 @@ export default function GlobalGlobeLens({
                 <button
                   key={arc.id}
                   type="button"
+                  className="fl-row-hover"
                   onClick={() => {
                     setSelectedArc(arc);
                     const found = logs.find((l) => l.id === arc.flowId);
@@ -492,7 +567,7 @@ export default function GlobalGlobeLens({
                     borderRadius: "var(--radius-inner)",
                     border:
                       selectedArc?.id === arc.id
-                        ? "1px solid var(--flow-rx-shift)"
+                        ? "1px solid var(--flow-rx-base)"
                         : "1px solid var(--border-subtle)",
                     background: "var(--bg-elevated)",
                     cursor: "pointer",
@@ -522,7 +597,7 @@ export default function GlobalGlobeLens({
                     }}
                   >
                     <span style={{ color: pol.colorVar }}>{pol.title} {arc.targetCountry}</span>
-                    <span>{formatRate(arc.rxBps + arc.txBps)}</span>
+                    <span>{formatRate(arc.rxBps + arc.txBps, rateUnit)}</span>
                   </div>
                 </button>
               );

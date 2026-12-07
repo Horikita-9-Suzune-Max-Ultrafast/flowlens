@@ -4,6 +4,8 @@
   "description": "Default capability for FlowLens main desktop window",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:event:default",
+    "core:window:default"
   ]
 }

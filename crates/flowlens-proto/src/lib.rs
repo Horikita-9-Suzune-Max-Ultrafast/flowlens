@@ -289,6 +289,12 @@ pub struct FlowSnapshotFrame {
     pub global_tx_bps: u64,
     pub total_rx_bytes: u64,
     pub total_tx_bytes: u64,
+    #[serde(default)]
+    pub today_recorded_secs: u64,
+    #[serde(default)]
+    pub recording_since_ms: i64,
+    #[serde(default)]
+    pub is_background_optimized: bool,
     pub active_connections: u32,
     pub active_anomalies: u32,
     pub rejected_last_min: u32,
@@ -297,6 +303,104 @@ pub struct FlowSnapshotFrame {
     pub timeline_point: TimelineBucket,
     pub globe_arcs: Vec<GlobeArc>,
     pub recent_logs: Vec<TrafficLogEntry>,
+}
+
+/// Persistent user settings for appearance, motion, lightweight background operation, and storage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppSettings {
+    pub theme: String,                 // "light" | "dark" | "system" (default: "light")
+    pub rate_unit: String,             // "bytes" | "bits" (default: "bytes")
+    pub motion_mode: String,           // "smooth" | "minimal" (default: "smooth")
+    pub ecg_smoothing: String,         // "balanced" | "calm" | "raw" (default: "balanced")
+    pub active_interval_ms: u64,       // 500 | 1000 | 2000 (default: 1000)
+    pub background_interval_ms: u64,   // 2000 | 5000 (default: 2000)
+    pub close_to_tray: bool,           // default: true
+    pub tray_destroy_webview: bool,    // default: true
+    pub launch_at_startup: bool,       // default: false
+    pub log_retention_days: i64,       // 3 | 7 | 14 | 30 (default: 7)
+    pub jsonl_archive_enabled: bool,   // default: false
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: "light".to_string(),
+            rate_unit: "bytes".to_string(),
+            motion_mode: "smooth".to_string(),
+            ecg_smoothing: "balanced".to_string(),
+            active_interval_ms: 1000,
+            background_interval_ms: 2000,
+            close_to_tray: true,
+            tray_destroy_webview: true,
+            launch_at_startup: false,
+            log_retention_days: 7,
+            jsonl_archive_enabled: false,
+        }
+    }
+}
+
+impl AppSettings {
+    /// Clamps and normalizes user-supplied settings to safe canonical values.
+    pub fn sanitize(&mut self) {
+        if !matches!(self.theme.as_str(), "light" | "dark" | "system") {
+            self.theme = "light".to_string();
+        }
+        if !matches!(self.rate_unit.as_str(), "bytes" | "bits") {
+            self.rate_unit = "bytes".to_string();
+        }
+        if !matches!(self.motion_mode.as_str(), "smooth" | "minimal") {
+            self.motion_mode = "smooth".to_string();
+        }
+        if !matches!(self.ecg_smoothing.as_str(), "balanced" | "calm" | "raw") {
+            self.ecg_smoothing = "balanced".to_string();
+        }
+        self.active_interval_ms = self.active_interval_ms.clamp(250, 5000);
+        self.background_interval_ms = self.background_interval_ms.clamp(1000, 30_000);
+        self.log_retention_days = self.log_retention_days.clamp(1, 90);
+    }
+}
+
+/// Real-time lightweight engine telemetry returned by `GET /api/v1/stats/runtime`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMetrics {
+    pub server_rss_mb: f64,
+    pub ui_clients: usize,
+    pub is_background_mode: bool,
+    pub effective_interval_ms: u64,
+    pub today_recorded_secs: u64,
+    pub recording_since_ms: i64,
+    pub today_day: String,
+    pub total_rx_bytes: u64,
+    pub total_tx_bytes: u64,
+    pub global_rx_bps: u64,
+    pub global_tx_bps: u64,
+    pub db_size_mb: f64,
+    pub log_row_count: usize,
+}
+
+/// Response returned by `POST /api/v1/totals/reset`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetTodayResponse {
+    pub ok: bool,
+    pub today_day: String,
+    pub recording_since_ms: i64,
+    pub message: String,
+}
+
+/// Response returned by `POST /api/v1/logs/maintenance`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaintenanceResponse {
+    pub ok: bool,
+    pub pruned_rows: usize,
+    pub remaining_rows: usize,
+    pub before_size_mb: f64,
+    pub after_size_mb: f64,
+    pub db_size_mb: f64,
+    pub message: String,
 }
 
 /// Query filter for `GET /api/v1/logs`.

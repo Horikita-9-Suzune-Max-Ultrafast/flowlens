@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TrafficLogEntry } from "../types/flowlens";
-import { collapseLogRows, formatBytes, formatRate } from "./format";
+import { collapseLogRows, formatBytes, formatRate, formatRecordingDuration } from "./format";
 
 function makeLog(id: string, ts: number, host: string): TrafficLogEntry {
   return {
@@ -46,10 +46,31 @@ function makeLog(id: string, ts: number, host: string): TrafficLogEntry {
 }
 
 describe("formatters and log spam collapsing", () => {
-  it("formats bytes and rates accurately", () => {
+  it("formats bytes and byte-based rates accurately", () => {
     expect(formatBytes(0)).toBe("0 B");
     expect(formatBytes(2048)).toBe("2.0 KB");
+    expect(formatRate(0)).toBe("0 B/s");
+    expect(formatRate(512)).toBe("512 B/s");
+    expect(formatRate(2048)).toBe("2.0 KB/s");
     expect(formatRate(1_048_576 * 14.8)).toBe("14.8 MB/s");
+    expect(formatRate(1_048_576 * 14.8, "bytes")).toBe("14.8 MB/s");
+  });
+
+  it("formats bit-based rates accurately across bps/Kbps/Mbps/Gbps", () => {
+    expect(formatRate(0, "bits")).toBe("0 bps");
+    expect(formatRate(100, "bits")).toBe("800 bps");
+    expect(formatRate(125_000, "bits")).toBe("1.0 Mbps");
+    expect(formatRate(12_500, "bits")).toBe("100.0 Kbps");
+    expect(formatRate(125_000_000, "bits")).toBe("1.00 Gbps");
+  });
+
+  it("formats daily recording duration cleanly", () => {
+    expect(formatRecordingDuration(0)).toBe("< 1分钟");
+    expect(formatRecordingDuration(45)).toBe("< 1分钟");
+    expect(formatRecordingDuration(60)).toBe("1分钟");
+    expect(formatRecordingDuration(18 * 60)).toBe("18分钟");
+    expect(formatRecordingDuration(3600)).toBe("1小时");
+    expect(formatRecordingDuration(2 * 3600 + 15 * 60)).toBe("2小时15分");
   });
 
   it("collapses burst duplicate REJECT logs into ×3 while preserving occurrences", () => {
