@@ -1,0 +1,125 @@
+<svg width="1280" height="300" viewBox="0 0 1280 300" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg-light" x1="0" y1="0" x2="1280" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#EFF6FF"/>
+    </linearGradient>
+    <radialGradient id="glow-blue" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1030 110) rotate(135) scale(340 220)">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-amber" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1140 230) rotate(155) scale(260 180)">
+      <stop offset="0%" stop-color="#FB923C" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FB923C" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wave-rx" x1="720" y1="60" x2="1240" y2="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284C7" stop-opacity="0.12"/>
+      <stop offset="45%" stop-color="#2563EB" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="wave-tx" x1="740" y1="240" x2="1240" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F97316" stop-opacity="0.12"/>
+      <stop offset="50%" stop-color="#F97316" stop-opacity="0.82"/>
+      <stop offset="100%" stop-color="#EC4899" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="prism-rx" x1="14" y1="22" x2="54" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+    <linearGradient id="prism-tx" x1="14" y1="44" x2="54" y2="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F97316"/>
+      <stop offset="100%" stop-color="#F43F5E"/>
+    </linearGradient>
+    <pattern id="grid-light" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#CBD5E1" stroke-opacity="0.34" stroke-width="1"/>
+    </pattern>
+    <clipPath id="card-clip">
+      <rect x="0.5" y="0.5" width="1279" height="299" rx="20"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#card-clip)">
+    <rect width="1280" height="300" fill="url(#bg-light)"/>
+    <rect width="1280" height="300" fill="url(#grid-light)"/>
+    <rect width="1280" height="300" fill="url(#glow-blue)"/>
+    <rect width="1280" height="300" fill="url(#glow-amber)"/>
+
+    <!-- Optical Right-Side Telemetry Flow Sculpture -->
+    <g opacity="0.96">
+      <!-- Subtle orbital instrument rings -->
+      <circle cx="1050" cy="150" r="118" stroke="#CBD5E1" stroke-opacity="0.55" stroke-width="1" stroke-dasharray="4 5"/>
+      <circle cx="1050" cy="150" r="80" stroke="#93C5FD" stroke-opacity="0.45" stroke-width="1"/>
+      <circle cx="1050" cy="150" r="42" stroke="#CBD5E1" stroke-opacity="0.6" stroke-width="1"/>
+
+      <!-- Flow ribbons -->
+      <path d="M 730 108 C 845 108, 910 202, 1045 150 C 1130 118, 1185 96, 1265 96" stroke="url(#wave-rx)" stroke-width="3.2" stroke-linecap="round"/>
+      <path d="M 740 124 C 855 124, 920 214, 1052 162 C 1138 128, 1190 112, 1265 112" stroke="url(#wave-rx)" stroke-width="1.4" stroke-opacity="0.45" stroke-linecap="round"/>
+
+      <path d="M 730 206 C 855 206, 922 110, 1050 150 C 1135 176, 1192 204, 1265 196" stroke="url(#wave-tx)" stroke-width="2.8" stroke-linecap="round"/>
+      <path d="M 745 192 C 865 192, 928 124, 1054 162 C 1140 186, 1195 216, 1265 210" stroke="url(#wave-tx)" stroke-width="1.2" stroke-opacity="0.42" stroke-linecap="round"/>
+
+      <!-- Optical prism focal nodes -->
+      <circle cx="916" cy="152" r="5" fill="#FFFFFF" stroke="#2563EB" stroke-width="2.2"/>
+      <circle cx="1050" cy="150" r="8.5" fill="#FFFFFF" stroke="#0EA5E9" stroke-width="2.5"/>
+      <circle cx="1050" cy="150" r="3.2" fill="#2563EB"/>
+      <circle cx="1162" cy="112" r="4.5" fill="#FFFFFF" stroke="#06B6D4" stroke-width="2"/>
+      <circle cx="1156" cy="184" r="4.5" fill="#FFFFFF" stroke="#F97316" stroke-width="2"/>
+
+      <!-- Floating instrument readout tag -->
+      <g transform="translate(972, 46)">
+        <rect width="176" height="30" rx="8" fill="#FFFFFF" fill-opacity="0.92" stroke="#E2E8F0"/>
+        <circle cx="16" cy="15" r="3.5" fill="#10B981"/>
+        <text x="28" y="19" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600">ETW Native · 5.2 MB RSS</text>
+      </g>
+      <g transform="translate(898, 224)">
+        <rect width="166" height="30" rx="8" fill="#FFFFFF" fill-opacity="0.92" stroke="#E2E8F0"/>
+        <circle cx="16" cy="15" r="3.5" fill="#2563EB"/>
+        <text x="28" y="19" fill="#334155" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600">↓ 14.7 MB/s  ↑ 2.0 MB/s</text>
+      </g>
+    </g>
+
+    <!-- Left Brand Lockup -->
+    <g transform="translate(56, 52)">
+      <!-- Prism Icon Card -->
+      <rect x="0" y="2" width="68" height="68" rx="18" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+      <circle cx="34" cy="36" r="22" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+      <path d="M 16 28 C 27 28, 32 44, 52 44" stroke="url(#prism-rx)" stroke-width="4.2" stroke-linecap="round"/>
+      <path d="M 16 44 C 28 44, 33 28, 52 28" stroke="url(#prism-tx)" stroke-width="3.4" stroke-linecap="round"/>
+      <circle cx="34" cy="36" r="3.2" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.8"/>
+
+      <!-- Brand Title + Version Pill -->
+      <text x="86" y="42" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="40" font-weight="800" letter-spacing="-1.2">FlowLens</text>
+      <rect x="272" y="16" width="66" height="24" rx="12" fill="#EFF6FF" stroke="#BFDBFE"/>
+      <text x="305" y="32" text-anchor="middle" fill="#1D4ED8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', monospace" font-size="12" font-weight="700">v0.3.0</text>
+
+      <!-- Subtitle -->
+      <text x="88" y="68" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="15.5" font-weight="500">Precision Local Network Flow &amp; Real-Time Audit Workbench for Windows</text>
+
+      <!-- Chinese Value Prop -->
+      <text x="2" y="114" fill="#1E293B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="18" font-weight="600">Windows 本地全链路流量走向透视与实时审计工作台</text>
+      <text x="2" y="140" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="13.5">看见每个进程连向何处、走了直连还是代理节点、消耗多少带宽——零内核驱动、纯本地闭环。</text>
+
+      <!-- 4 Precision Feature Pills -->
+      <g transform="translate(0, 162)">
+        <rect x="0" y="0" width="136" height="32" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>
+        <circle cx="16" cy="16" r="3.5" fill="#2563EB"/>
+        <text x="28" y="20" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" font-weight="600">零驱动原生 ETW</text>
+
+        <rect x="148" y="0" width="154" height="32" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>
+        <circle cx="164" cy="16" r="3.5" fill="#10B981"/>
+        <text x="176" y="20" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" font-weight="600">一次 UAC 永久免弹窗</text>
+
+        <rect x="314" y="0" width="142" height="32" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>
+        <circle cx="330" cy="16" r="3.5" fill="#06B6D4"/>
+        <text x="342" y="20" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" font-weight="600">~5 MB 后台常驻</text>
+
+        <rect x="468" y="0" width="144" height="32" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>
+        <circle cx="484" cy="16" r="3.5" fill="#F97316"/>
+        <text x="496" y="20" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" font-weight="600">3D / 2D 全球航线</text>
+      </g>
+    </g>
+  </g>
+
+  <rect x="0.5" y="0.5" width="1279" height="299" rx="20" stroke="#E2E8F0"/>
+</svg>
