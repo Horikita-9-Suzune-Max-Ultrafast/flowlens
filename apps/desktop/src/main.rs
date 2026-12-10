@@ -29,6 +29,7 @@ const MAX_HTTP_RESPONSE_BYTES: u64 = 64 * 1024;
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 #[cfg(windows)]
 const RUN_VALUE_NAME: &str = "FlowLens";
+const ELEVATED_TASK_NAME: &str = "FlowLensElevatedCollector";
 
 fn default_true() -> bool {
     true
@@ -62,11 +63,21 @@ struct DesktopStatus {
     launch_at_startup: bool,
     close_to_tray: bool,
     tray_destroy_webview: bool,
+    auto_elevate_task: bool,
+    auto_elevate_task_path_mismatch: bool,
 }
 
 struct AppRuntimeState {
     prefs: Arc<Mutex<DesktopPrefs>>,
     explicit_quit: Arc<AtomicBool>,
+    last_maximized: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HealthBrief {
+    #[serde(default)]
+    elevated: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -308,27 +319,482 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn xml_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn xml_unescape(raw: &str) -> String {
+    raw.replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn quote_cli_arg(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                out.push(ch);
+                backslashes = 0;
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+fn build_collector_args(root_dir: &Path) -> String {
+    format!(
+        "--root {} --mode live --port {} --token {}",
+        quote_cli_arg(&root_dir.to_string_lossy()),
+        SERVER_PORT,
+        quote_cli_arg(LOCAL_TOKEN)
+    )
+}
+
+fn build_elevated_task_xml(server_exe: &Path, root_dir: &Path, user_sid: Option<&str>) -> String {
+    let exe_xml = xml_escape(&server_exe.to_string_lossy());
+    let args_xml = xml_escape(&build_collector_args(root_dir));
+    let dir_xml = xml_escape(&root_dir.to_string_lossy());
+
+    let (trigger_user_xml, principal_user_xml, sddl) = match user_sid.filter(|s| s.starts_with("S-1-")) {
+        Some(sid) => {
+            let sid_xml = xml_escape(sid);
+            (
+                format!("\n      <UserId>{sid_xml}</UserId>"),
+                format!("\n      <UserId>{sid_xml}</UserId>"),
+                format!("D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;IU)(A;;FRFX;;;{sid_xml})"),
+            )
+        }
+        None => (
+            String::new(),
+            String::new(),
+            "D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;IU)".to_string(),
+        ),
+    };
+
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>FlowLens</Author>
+    <Description>FlowLens 高权限 ETW 本地网络采集引擎（免 UAC 自动提权）</Description>
+    <SecurityDescriptor>{sddl}</SecurityDescriptor>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>{trigger_user_xml}
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">{principal_user_xml}
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>true</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>3</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{exe_xml}</Command>
+      <Arguments>{args_xml}</Arguments>
+      <WorkingDirectory>{dir_xml}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"#
+    )
+}
+
+fn encode_utf16le_bom(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(2 + text.len() * 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+fn decode_schtasks_output(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() >= 2 {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    let nul_count = bytes.iter().filter(|&&b| b == 0).count();
+    if bytes.len() >= 4 && bytes.len() % 2 == 0 && nul_count > bytes.len() / 4 {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn extract_xml_tag_value(xml: &str, tag: &str) -> Option<String> {
+    let lower = xml.to_ascii_lowercase();
+    let open = format!("<{}>", tag.to_ascii_lowercase());
+    let close = format!("</{}>", tag.to_ascii_lowercase());
+    let start = lower.find(&open)? + open.len();
+    let end = lower[start..].find(&close)? + start;
+    Some(xml_unescape(xml[start..end].trim()))
+}
+
+fn parse_whoami_sid_csv(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(sid_part) = trimmed.rsplit(',').next() {
+            let cleaned = sid_part.trim().trim_matches('"').trim();
+            if cleaned.starts_with("S-1-")
+                && cleaned
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            {
+                return Some(cleaned.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn paths_match_windows(a: &str, b: &Path) -> bool {
+    let norm = |s: &str| {
+        s.trim()
+            .trim_matches('"')
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    norm(a) == norm(&b.to_string_lossy())
+}
+
+#[cfg(windows)]
+fn current_user_sid() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_whoami_sid_csv(&text)
+}
+
+#[cfg(windows)]
+fn inspect_elevated_task(expected_server_exe: Option<&Path>) -> (bool, bool) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let output = match Command::new("schtasks")
+        .args(["/Query", "/TN", ELEVATED_TASK_NAME, "/XML"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        Ok(o) => o,
+        Err(_) => return (false, false),
+    };
+
+    if !output.status.success() {
+        return (false, false);
+    }
+
+    let xml = decode_schtasks_output(&output.stdout);
+    let mismatch = match (expected_server_exe, extract_xml_tag_value(&xml, "Command")) {
+        (Some(expected), Some(actual)) => !paths_match_windows(&actual, expected),
+        _ => false,
+    };
+    (true, mismatch)
+}
+
+#[cfg(not(windows))]
+fn inspect_elevated_task(_expected_server_exe: Option<&Path>) -> (bool, bool) {
+    (false, false)
+}
+
+#[cfg(windows)]
+fn trigger_elevated_task() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    Command::new("schtasks")
+        .args(["/Run", "/TN", ELEVATED_TASK_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn run_schtasks_elevated(args: &str) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0,
+    };
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let verb = to_wide_str("runas");
+    let file = to_wide_str("schtasks.exe");
+    let params = to_wide_str(args);
+
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+
+    if unsafe { ShellExecuteExW(&mut info) }.is_err() {
+        let err = unsafe { GetLastError() };
+        if err == ERROR_CANCELLED {
+            return Err("UAC 授权已取消，未更改 Windows 计划任务。".to_string());
+        }
+        return Err(format!(
+            "无法以管理员身份调用 schtasks.exe (Win32 error {})",
+            err.0
+        ));
+    }
+
+    let hproc: HANDLE = info.hProcess;
+    if hproc.is_invalid() {
+        return Err("未能获取计划任务配置进程句柄。".to_string());
+    }
+
+    let wait_res = unsafe { WaitForSingleObject(hproc, 45_000) };
+    let mut exit_code: u32 = 1;
+    let got_code = unsafe { GetExitCodeProcess(hproc, &mut exit_code) }.is_ok();
+    unsafe {
+        let _ = CloseHandle(hproc);
+    }
+
+    if wait_res != WAIT_OBJECT_0 {
+        return Err("等待 Windows 计划任务配置超时，请重试。".to_string());
+    }
+    if !got_code || exit_code != 0 {
+        return Err(format!(
+            "Windows 计划任务配置失败（schtasks 退出码 {}）。",
+            exit_code
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn install_elevated_task(server_exe: &Path, root_dir: &Path) -> Result<(), String> {
+    let data_dir = root_dir.join("data");
+    let _ = std::fs::create_dir_all(&data_dir);
+    let xml_path = data_dir.join("flowlens-elevated-task.xml");
+
+    let sid = current_user_sid();
+    let xml = build_elevated_task_xml(server_exe, root_dir, sid.as_deref());
+    std::fs::write(&xml_path, encode_utf16le_bom(&xml))
+        .map_err(|e| format!("写入计划任务定义 XML 失败: {e}"))?;
+
+    let args = format!(
+        "/Create /TN {} /XML {} /F",
+        quote_cli_arg(ELEVATED_TASK_NAME),
+        quote_cli_arg(&xml_path.to_string_lossy())
+    );
+    let res = run_schtasks_elevated(&args);
+    let _ = std::fs::remove_file(&xml_path);
+    res
+}
+
+#[cfg(windows)]
+fn uninstall_elevated_task() -> Result<(), String> {
+    let (exists, _) = inspect_elevated_task(None);
+    if !exists {
+        return Ok(());
+    }
+    let args = format!("/Delete /TN {} /F", quote_cli_arg(ELEVATED_TASK_NAME));
+    run_schtasks_elevated(&args)
+}
+
+fn fetch_collector_health() -> Option<bool> {
+    let mut stream = TcpStream::connect_timeout(&server_addr(), Duration::from_millis(250)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+
+    let req = format!(
+        "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1:{SERVER_PORT}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).ok()?;
+
+    let mut response = Vec::with_capacity(512);
+    stream
+        .take(MAX_HTTP_RESPONSE_BYTES)
+        .read_to_end(&mut response)
+        .ok()?;
+
+    let header_end = response.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let headers = std::str::from_utf8(&response[..header_end]).ok()?;
+    let status_line = headers.lines().next()?;
+    if !status_line.contains(" 200") {
+        return None;
+    }
+
+    let raw_body = &response[header_end + 4..];
+    let is_chunked = headers.lines().any(|line| {
+        line.to_ascii_lowercase()
+            .starts_with("transfer-encoding:")
+            && line.to_ascii_lowercase().contains("chunked")
+    });
+
+    let parsed = if is_chunked {
+        let decoded = decode_chunked_body(raw_body)?;
+        serde_json::from_slice::<HealthBrief>(&decoded).ok()?
+    } else {
+        serde_json::from_slice::<HealthBrief>(raw_body).ok()?
+    };
+    Some(parsed.elevated)
+}
+
+fn request_collector_shutdown() -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&server_addr(), Duration::from_millis(250))
+    else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+
+    let req = format!(
+        "POST /api/v1/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{SERVER_PORT}\r\nX-FlowLens-Token: {LOCAL_TOKEN}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+
+    let mut response = Vec::with_capacity(256);
+    let _ = stream.take(4096).read_to_end(&mut response);
+    std::str::from_utf8(&response)
+        .map(|s| s.lines().next().unwrap_or("").contains(" 200"))
+        .unwrap_or(false)
+}
+
+fn wait_for_collector_ready(require_elevated: bool, timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        if let Some(elevated) = fetch_collector_health() {
+            if !require_elevated || elevated {
+                return true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    false
+}
+
 /// Launches `flowlens-server.exe` silently.
-/// When `silent_no_uac` is true (e.g. `--minimized` startup at Windows login), skips UAC elevation
-/// to avoid interrupting silent tray boot; users can still elevate anytime from the tray menu.
+/// If the user installed the high-privilege Windows Scheduled Task (`FlowLensElevatedCollector`),
+/// FlowLens starts or upgrades the collector via `schtasks /Run` with zero UAC prompts even on
+/// `--minimized` login boot. Otherwise, `silent_no_uac` skips UAC on login to avoid interrupting boot.
 #[cfg(windows)]
 fn ensure_collector_running(force_elevate: bool, silent_no_uac: bool) {
-    if !force_elevate && server_is_reachable() {
-        return;
-    }
     let Some((server_exe, root_dir)) = resolve_server_and_root() else {
         return;
     };
 
-    if force_elevate {
+    let (task_installed, task_mismatch) = inspect_elevated_task(Some(&server_exe));
+    let can_use_task = task_installed && !task_mismatch;
+
+    if !force_elevate {
+        match fetch_collector_health() {
+            Some(true) => return,
+            Some(false) => {
+                if !can_use_task {
+                    return;
+                }
+                // Collector is running unprivileged while the elevated task is installed -> seamless upgrade.
+                stop_existing_collector();
+                if trigger_elevated_task()
+                    && wait_for_collector_ready(true, Duration::from_secs(4))
+                {
+                    return;
+                }
+                if !server_is_reachable() {
+                    launch_unprivileged_silent(&server_exe, &root_dir);
+                }
+                return;
+            }
+            None => {}
+        }
+    } else {
         stop_existing_collector();
-        std::thread::sleep(Duration::from_millis(250));
     }
 
     std::env::set_var("FLOWLENS_ROOT", &root_dir);
     std::env::set_var("FLOWLENS_MODE", "live");
     std::env::set_var("FLOWLENS_PORT", SERVER_PORT.to_string());
     std::env::set_var("FLOWLENS_TOKEN", LOCAL_TOKEN);
+
+    if can_use_task {
+        if trigger_elevated_task() && wait_for_collector_ready(true, Duration::from_secs(4)) {
+            return;
+        }
+    }
 
     if silent_no_uac && !force_elevate {
         launch_unprivileged_silent(&server_exe, &root_dir);
@@ -352,12 +818,7 @@ fn launch_elevated_native(server_exe: &Path, root_dir: &Path) -> bool {
 
     let verb = to_wide_str("runas");
     let file = to_wide_os(server_exe.as_os_str());
-    let params_str = format!(
-        "--root \"{}\" --mode live --port {} --token {}",
-        root_dir.to_string_lossy(),
-        SERVER_PORT,
-        LOCAL_TOKEN
-    );
+    let params_str = build_collector_args(root_dir);
     let params = to_wide_str(&params_str);
     let dir = to_wide_os(root_dir.as_os_str());
 
@@ -392,14 +853,30 @@ fn launch_unprivileged_silent(server_exe: &Path, root_dir: &Path) {
 fn stop_existing_collector() {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = Command::new("taskkill")
-        .args(["/F", "/IM", "flowlens-server.exe"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
+
+    if request_collector_shutdown() {
+        let deadline = std::time::Instant::now() + Duration::from_millis(1600);
+        while std::time::Instant::now() < deadline {
+            if !server_is_reachable() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    if server_is_reachable() {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "flowlens-server.exe"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 #[cfg(not(windows))]
-fn stop_existing_collector() {}
+fn stop_existing_collector() {
+    let _ = request_collector_shutdown();
+}
 
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -561,19 +1038,28 @@ fn spawn_tray_tooltip_updater(app_handle: tauri::AppHandle, explicit_quit: Arc<A
     });
 }
 
-#[tauri::command]
-fn get_desktop_status(state: tauri::State<'_, AppRuntimeState>) -> DesktopStatus {
-    let mut prefs = lock_prefs(&state.prefs).clone();
+fn snapshot_desktop_status(prefs_mutex: &Mutex<DesktopPrefs>) -> DesktopStatus {
+    let mut prefs = lock_prefs(prefs_mutex).clone();
     #[cfg(windows)]
     {
         prefs.launch_at_startup = is_autostart_enabled();
     }
+    let expected_exe = resolve_server_and_root().map(|(exe, _)| exe);
+    let (auto_elevate_task, auto_elevate_task_path_mismatch) =
+        inspect_elevated_task(expected_exe.as_deref());
     DesktopStatus {
         is_tauri: true,
         launch_at_startup: prefs.launch_at_startup,
         close_to_tray: prefs.close_to_tray,
         tray_destroy_webview: prefs.tray_destroy_webview,
+        auto_elevate_task,
+        auto_elevate_task_path_mismatch,
     }
+}
+
+#[tauri::command]
+fn get_desktop_status(state: tauri::State<'_, AppRuntimeState>) -> DesktopStatus {
+    snapshot_desktop_status(&state.prefs)
 }
 
 #[tauri::command]
@@ -593,6 +1079,125 @@ fn apply_desktop_prefs(
     Ok(())
 }
 
+#[cfg(windows)]
+fn set_auto_elevate_task_blocking(enabled: bool) -> Result<(), String> {
+    if enabled {
+        let Some((server_exe, root_dir)) = resolve_server_and_root() else {
+            return Err("无法定位 flowlens-server.exe 可执行文件".to_string());
+        };
+        install_elevated_task(&server_exe, &root_dir)?;
+
+        // Immediately upgrade the running collector to elevated ETW mode without another UAC prompt.
+        if fetch_collector_health() != Some(true) {
+            stop_existing_collector();
+            if !(trigger_elevated_task()
+                && wait_for_collector_ready(true, Duration::from_secs(4)))
+            {
+                // Fallback so the UI stays connected even if policy blocks on-demand task run
+                if !server_is_reachable() {
+                    launch_unprivileged_silent(&server_exe, &root_dir);
+                }
+            }
+        }
+        Ok(())
+    } else {
+        uninstall_elevated_task()
+    }
+}
+
+#[cfg(not(windows))]
+fn set_auto_elevate_task_blocking(_enabled: bool) -> Result<(), String> {
+    Err("仅 Windows 支持计划任务免 UAC 自动提权".to_string())
+}
+
+#[tauri::command]
+async fn set_auto_elevate_task(
+    state: tauri::State<'_, AppRuntimeState>,
+    enabled: bool,
+) -> Result<DesktopStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || set_auto_elevate_task_blocking(enabled))
+        .await
+        .map_err(|e| format!("计划任务配置任务异常: {e}"))??;
+    Ok(snapshot_desktop_status(&state.prefs))
+}
+
+#[cfg(windows)]
+fn elevate_collector_blocking() -> Result<bool, String> {
+    if fetch_collector_health() == Some(true) {
+        return Ok(true);
+    }
+
+    let Some((server_exe, root_dir)) = resolve_server_and_root() else {
+        return Err("无法定位 flowlens-server.exe 可执行文件".to_string());
+    };
+
+    let (task_installed, task_mismatch) = inspect_elevated_task(Some(&server_exe));
+    stop_existing_collector();
+
+    if task_installed && !task_mismatch {
+        if trigger_elevated_task() && wait_for_collector_ready(true, Duration::from_secs(4)) {
+            return Ok(true);
+        }
+    }
+
+    if launch_elevated_native(&server_exe, &root_dir) {
+        Ok(true)
+    } else {
+        // User declined UAC -> restore unprivileged collector so UI keeps working
+        launch_unprivileged_silent(&server_exe, &root_dir);
+        Err("UAC 提权请求被取消，已恢复普通用户态采集引擎。".to_string())
+    }
+}
+
+#[cfg(not(windows))]
+fn elevate_collector_blocking() -> Result<bool, String> {
+    Err("仅 Windows 支持 UAC 提权".to_string())
+}
+
+#[tauri::command]
+async fn elevate_collector() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(elevate_collector_blocking)
+        .await
+        .map_err(|e| format!("提权启动任务异常: {e}"))?
+}
+
+#[tauri::command]
+fn window_minimize(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.minimize().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn window_toggle_maximize(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppRuntimeState>,
+) -> Result<bool, String> {
+    let currently_max = window.is_maximized().unwrap_or(false);
+    if currently_max {
+        window.unmaximize().map_err(|e| e.to_string())?;
+    } else {
+        window.maximize().map_err(|e| e.to_string())?;
+    }
+    let next_max = window.is_maximized().unwrap_or(!currently_max);
+    state.last_maximized.store(next_max, Ordering::Relaxed);
+    let _ = window.emit("flowlens://window-maximized", next_max);
+    Ok(next_max)
+}
+
+#[tauri::command]
+fn window_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.close().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn window_is_maximized(window: tauri::WebviewWindow) -> bool {
+    window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+fn window_start_dragging(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
 fn main() {
     let start_minimized = std::env::args().any(|arg| arg == "--minimized");
 
@@ -605,13 +1210,21 @@ fn main() {
     let runtime_state = AppRuntimeState {
         prefs: Arc::new(Mutex::new(initial_prefs)),
         explicit_quit: Arc::new(AtomicBool::new(false)),
+        last_maximized: Arc::new(AtomicBool::new(false)),
     };
 
     let app = match tauri::Builder::default()
         .manage(runtime_state)
         .invoke_handler(tauri::generate_handler![
             get_desktop_status,
-            apply_desktop_prefs
+            apply_desktop_prefs,
+            set_auto_elevate_task,
+            elevate_collector,
+            window_minimize,
+            window_toggle_maximize,
+            window_close,
+            window_is_maximized,
+            window_start_dragging
         ])
         .setup(move |app| {
             let show_i = MenuItem::with_id(app, "show", "显示 FlowLens 主窗口", true, None::<&str>)?;
@@ -702,6 +1315,16 @@ fn main() {
                     schedule_working_set_trim();
                 }
             }
+            WindowEvent::Resized(_) => {
+                if let Ok(is_max) = window.is_maximized() {
+                    let app = window.app_handle();
+                    let state = app.state::<AppRuntimeState>();
+                    let prev = state.last_maximized.swap(is_max, Ordering::Relaxed);
+                    if prev != is_max {
+                        let _ = window.emit("flowlens://window-maximized", is_max);
+                    }
+                }
+            }
             WindowEvent::Destroyed => {
                 schedule_working_set_trim();
             }
@@ -763,5 +1386,35 @@ mod tests {
         assert_eq!(format_rate_compact(0), "0 B/s");
         assert_eq!(format_rate_compact(12 * 1024), "12.0 KB/s");
         assert_eq!(format_rate_compact(2 * 1024 * 1024), "2.00 MB/s");
+    }
+
+    #[test]
+    fn elevated_task_xml_escapes_paths_and_roundtrips_utf16le() {
+        let exe = Path::new(r"F:\My Apps & Tools\FlowLens\flowlens-server.exe");
+        let root = Path::new(r"F:\My Apps & Tools\FlowLens");
+        let xml = build_elevated_task_xml(exe, root, Some("S-1-5-21-1000-2000-3000-1001"));
+
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<LogonTrigger>"));
+        assert!(xml.contains("D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;IU)(A;;FRFX;;;S-1-5-21-1000-2000-3000-1001)"));
+        assert!(xml.contains("F:\\My Apps &amp; Tools\\FlowLens\\flowlens-server.exe"));
+
+        let encoded = encode_utf16le_bom(&xml);
+        assert_eq!(&encoded[..2], &[0xFF, 0xFE]);
+        let decoded = decode_schtasks_output(&encoded);
+        let cmd = extract_xml_tag_value(&decoded, "Command").expect("command tag");
+        assert!(paths_match_windows(&cmd, exe));
+    }
+
+    #[test]
+    fn parses_whoami_sid_csv_cleanly() {
+        let sample = "\"DESKTOP-TEST\\FlowLensUser\",\"S-1-5-21-123456789-987654321-111111-1001\"\r\n";
+        assert_eq!(
+            parse_whoami_sid_csv(sample).as_deref(),
+            Some("S-1-5-21-123456789-987654321-111111-1001")
+        );
+        assert_eq!(parse_whoami_sid_csv("invalid output"), None);
     }
 }

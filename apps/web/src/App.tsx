@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   DEFAULT_APP_SETTINGS,
   applyDesktopPrefs,
@@ -6,9 +6,17 @@ import {
   fetchSettings,
   fetchTimeline,
   getDesktopStatus,
+  getWindowMaximized,
+  isTauriDesktop,
+  listenWindowMaximized,
   requestElevation,
   saveSettings,
+  setAutoElevateTask,
   switchCollectorMode,
+  windowClose,
+  windowMinimize,
+  windowStartDragging,
+  windowToggleMaximize,
 } from "./api/client";
 import { FlowInspectorDrawer } from "./inspector/FlowInspectorDrawer";
 import { AppRankingLens } from "./lenses/AppRankingLens";
@@ -80,14 +88,19 @@ export function App() {
       ? window.matchMedia("(prefers-color-scheme: dark)").matches
       : false
   );
-  const [desktopStatus, setDesktopStatus] = useState<DesktopStatus>({
-    isTauri: false,
+  const [desktopStatus, setDesktopStatus] = useState<DesktopStatus>(() => ({
+    isTauri: isTauriDesktop(),
     launchAtStartup: false,
     closeToTray: true,
     trayDestroyWebview: true,
-  });
+    autoElevateTask: false,
+    autoElevateTaskPathMismatch: false,
+  }));
+  const [isWindowMaximized, setIsWindowMaximized] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsFeedback, setSettingsFeedback] = useState<string | null>(null);
+  const [autoElevateBusy, setAutoElevateBusy] = useState(false);
+  const [autoElevateFeedback, setAutoElevateFeedback] = useState<string | null>(null);
 
   const [activeLens, setActiveLens] = useState<ActiveLens>("ranking");
   const [wsConnected, setWsConnected] = useState(false);
@@ -100,6 +113,16 @@ export function App() {
   const [fwRefreshNonce, setFwRefreshNonce] = useState(0);
   const [elevating, setElevating] = useState(false);
   const [elevateMsg, setElevateMsg] = useState<string | null>(null);
+  const elevateTimerRef = useRef<number | null>(null);
+
+  const clearElevateTimer = useCallback(() => {
+    if (elevateTimerRef.current !== null) {
+      window.clearTimeout(elevateTimerRef.current);
+      elevateTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearElevateTimer, [clearElevateTimer]);
 
   const resolvedTheme = resolveThemePref(settings.theme, systemDark);
 
@@ -156,6 +179,24 @@ export function App() {
     };
   }, []);
 
+  // Sync frameless window maximized state in Tauri desktop shell
+  useEffect(() => {
+    if (!desktopStatus.isTauri) return;
+    let active = true;
+    getWindowMaximized()
+      .then((max) => {
+        if (active) setIsWindowMaximized(max);
+      })
+      .catch(() => {});
+    const unlisten = listenWindowMaximized((max) => {
+      if (active) setIsWindowMaximized(max);
+    });
+    return () => {
+      active = false;
+      unlisten();
+    };
+  }, [desktopStatus.isTauri]);
+
   // Initial timeline + visibility-aware WebSocket stream
   useEffect(() => {
     fetchTimeline()
@@ -168,6 +209,7 @@ export function App() {
       (nextFrame) => {
         setFrame(nextFrame);
         if (nextFrame.isElevated) {
+          clearElevateTimer();
           setElevating(false);
           setElevateMsg(null);
         }
@@ -256,7 +298,44 @@ export function App() {
     setScrubIndex(null);
   };
 
+  const handleToggleAutoElevateTask = useCallback(
+    async (enabled: boolean) => {
+      if (!desktopStatus.isTauri) return;
+      setAutoElevateBusy(true);
+      setAutoElevateFeedback(
+        enabled
+          ? "请在 Windows UAC 弹窗点击「是」，完成后将自动注册计划任务并切换为高权限 ETW 采集..."
+          : "请在 Windows UAC 弹窗确认移除系统计划任务..."
+      );
+      if (enabled) {
+        setElevateMsg("请在 UAC 弹窗点击「是」，完成后将永久免弹窗自动提权...");
+      }
+      try {
+        const nextStatus = await setAutoElevateTask(enabled);
+        setDesktopStatus(nextStatus);
+        if (enabled) {
+          setAutoElevateFeedback(
+            "已启用免 UAC 自动提权（FlowLensElevatedCollector），后续登录与启动将自动运行原生 ETW 实时计量。"
+          );
+          setElevateMsg("计划任务已就绪，正在自动重连至高权限采集引擎...");
+        } else {
+          setAutoElevateFeedback("已移除免 UAC 自动提权计划任务。");
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setAutoElevateFeedback(msg);
+        if (enabled) {
+          setElevateMsg(msg);
+        }
+      } finally {
+        setAutoElevateBusy(false);
+      }
+    },
+    [desktopStatus.isTauri]
+  );
+
   const handleRequestElevate = async () => {
+    clearElevateTimer();
     setElevating(true);
     setElevateMsg(null);
     try {
@@ -267,8 +346,14 @@ export function App() {
         setElevateMsg(
           res.message || "请在 Windows UAC 弹窗点击「是」，约 1.5 秒后自动无缝重连。"
         );
+        elevateTimerRef.current = window.setTimeout(() => {
+          elevateTimerRef.current = null;
+          setElevating(false);
+          setElevateMsg("未在预期时间内检测到提权引擎上线，请重试或从托盘菜单点击「提权重启采集引擎」。");
+        }, 15000);
       }
     } catch (err) {
+      clearElevateTimer();
       setElevating(false);
       setElevateMsg(err instanceof Error ? err.message : "提权请求被取消");
     }
@@ -292,13 +377,23 @@ export function App() {
     );
   }, []);
 
+  const handleWindowToggleMaximize = useCallback(() => {
+    windowToggleMaximize()
+      .then((nextMax) => setIsWindowMaximized(nextMax))
+      .catch(() => {});
+  }, []);
+
   const recentLogs = frame?.recentLogs ?? [];
   const showScrubber = activeLens !== "rules" && activeLens !== "settings";
   const showBottomLogDock =
     activeLens !== "logs" && activeLens !== "rules" && activeLens !== "settings";
 
   return (
-    <div className="fl-shell">
+    <div
+      className="fl-shell"
+      data-desktop={desktopStatus.isTauri ? "true" : undefined}
+      data-maximized={isWindowMaximized ? "true" : undefined}
+    >
       <TopBar
         mode={frame?.mode ?? "ipHelperFallback"}
         isElevated={frame?.isElevated ?? false}
@@ -314,11 +409,17 @@ export function App() {
         theme={resolvedTheme}
         rateUnit={settings.rateUnit}
         activeLens={activeLens}
+        isTauriDesktop={desktopStatus.isTauri}
+        isMaximized={isWindowMaximized}
         onToggleTheme={handleToggleTheme}
         onSwitchMode={handleSwitchMode}
         onRequestElevate={handleRequestElevate}
         onOpenProxySettings={() => setActiveLens("rules")}
         onOpenSettings={() => setActiveLens("settings")}
+        onWindowMinimize={() => void windowMinimize()}
+        onWindowToggleMaximize={handleWindowToggleMaximize}
+        onWindowClose={() => void windowClose()}
+        onWindowStartDragging={() => void windowStartDragging()}
       />
 
       <LeftRail
@@ -354,8 +455,12 @@ export function App() {
             isElevated={frame?.isElevated ?? false}
             elevating={elevating}
             elevateMsg={elevateMsg}
+            isTauriDesktop={desktopStatus.isTauri}
+            autoElevateTask={desktopStatus.autoElevateTask && !desktopStatus.autoElevateTaskPathMismatch}
+            autoElevateBusy={autoElevateBusy}
             rateUnit={settings.rateUnit}
             onRequestElevate={handleRequestElevate}
+            onEnableAutoElevate={() => void handleToggleAutoElevateTask(true)}
             onSelectFlow={setSelectedLog}
             onJumpToAppLogs={(procName) => {
               setLogSearchSeed(procName);
@@ -419,6 +524,10 @@ export function App() {
               rateUnit={settings.rateUnit}
               motionMode={settings.motionMode}
               onSelectFlow={setSelectedLog}
+              onJumpToLogs={(query) => {
+                setLogSearchSeed(query);
+                setActiveLens("logs");
+              }}
             />
           </Suspense>
         )}
@@ -436,7 +545,10 @@ export function App() {
             desktopStatus={desktopStatus}
             saving={savingSettings}
             saveFeedback={settingsFeedback}
+            autoElevateBusy={autoElevateBusy}
+            autoElevateFeedback={autoElevateFeedback}
             onUpdateSettings={handleUpdateSettings}
+            onToggleAutoElevateTask={handleToggleAutoElevateTask}
             onTodayReset={handleTodayReset}
           />
         )}

@@ -78,7 +78,10 @@ function authHeaders(): HeadersInit {
  * Safely subscribes to a Tauri v2 window/app event via `__TAURI_INTERNALS__` without
  * requiring `@tauri-apps/api` bundle overhead. No-ops gracefully in ordinary browsers.
  */
-function listenTauriEvent(event: string, handler: () => void): () => void {
+function listenTauriEvent<T = unknown>(
+  event: string,
+  handler: (payload: T) => void
+): () => void {
   const internals = getTauriInternals();
   if (!internals?.invoke || !internals?.transformCallback) {
     return () => {};
@@ -87,8 +90,14 @@ function listenTauriEvent(event: string, handler: () => void): () => void {
   let disposed = false;
 
   try {
-    const cbId = internals.transformCallback(() => {
-      if (!disposed) handler();
+    const cbId = internals.transformCallback((raw: unknown) => {
+      if (disposed) return;
+      const envelope = raw as { payload?: T } | null | undefined;
+      const payload =
+        envelope && typeof envelope === "object" && "payload" in envelope
+          ? (envelope.payload as T)
+          : (raw as T);
+      handler(payload);
     });
     internals
       .invoke<number>("plugin:event|listen", {
@@ -116,6 +125,63 @@ function listenTauriEvent(event: string, handler: () => void): () => void {
       internals.invoke?.("plugin:event|unlisten", { event, eventId }).catch(() => {});
     }
   };
+}
+
+export async function windowMinimize(): Promise<void> {
+  const internals = getTauriInternals();
+  if (!internals?.invoke) return;
+  try {
+    await internals.invoke("window_minimize");
+  } catch {
+    await internals.invoke("plugin:window|minimize", { label: "main" }).catch(() => {});
+  }
+}
+
+export async function windowToggleMaximize(): Promise<boolean> {
+  const internals = getTauriInternals();
+  if (!internals?.invoke) return false;
+  try {
+    return await internals.invoke<boolean>("window_toggle_maximize");
+  } catch {
+    await internals.invoke("plugin:window|toggle_maximize", { label: "main" }).catch(() => {});
+    return getWindowMaximized();
+  }
+}
+
+export async function windowClose(): Promise<void> {
+  const internals = getTauriInternals();
+  if (!internals?.invoke) return;
+  try {
+    await internals.invoke("window_close");
+  } catch {
+    await internals.invoke("plugin:window|close", { label: "main" }).catch(() => {});
+  }
+}
+
+export async function windowStartDragging(): Promise<void> {
+  const internals = getTauriInternals();
+  if (!internals?.invoke) return;
+  try {
+    await internals.invoke("window_start_dragging");
+  } catch {
+    await internals.invoke("plugin:window|start_dragging", { label: "main" }).catch(() => {});
+  }
+}
+
+export async function getWindowMaximized(): Promise<boolean> {
+  const internals = getTauriInternals();
+  if (!internals?.invoke) return false;
+  try {
+    return Boolean(await internals.invoke<boolean>("window_is_maximized"));
+  } catch {
+    return false;
+  }
+}
+
+export function listenWindowMaximized(handler: (maximized: boolean) => void): () => void {
+  return listenTauriEvent<boolean>("flowlens://window-maximized", (val) => {
+    handler(Boolean(val));
+  });
 }
 
 /**
@@ -292,6 +358,8 @@ export async function getDesktopStatus(): Promise<DesktopStatus> {
       launchAtStartup: false,
       closeToTray: true,
       trayDestroyWebview: true,
+      autoElevateTask: false,
+      autoElevateTaskPathMismatch: false,
     };
   }
   try {
@@ -301,6 +369,8 @@ export async function getDesktopStatus(): Promise<DesktopStatus> {
       launchAtStartup: Boolean(status?.launchAtStartup),
       closeToTray: status?.closeToTray ?? true,
       trayDestroyWebview: status?.trayDestroyWebview ?? true,
+      autoElevateTask: Boolean(status?.autoElevateTask),
+      autoElevateTaskPathMismatch: Boolean(status?.autoElevateTaskPathMismatch),
     };
   } catch {
     return {
@@ -308,8 +378,28 @@ export async function getDesktopStatus(): Promise<DesktopStatus> {
       launchAtStartup: false,
       closeToTray: true,
       trayDestroyWebview: true,
+      autoElevateTask: false,
+      autoElevateTaskPathMismatch: false,
     };
   }
+}
+
+export async function setAutoElevateTask(enabled: boolean): Promise<DesktopStatus> {
+  const internals = getTauriInternals();
+  if (!internals?.invoke) {
+    throw new Error("仅 FlowLens 桌面客户端支持配置 Windows 计划任务自动提权");
+  }
+  const status = await internals.invoke<DesktopStatus>("set_auto_elevate_task", {
+    enabled,
+  });
+  return {
+    isTauri: true,
+    launchAtStartup: Boolean(status?.launchAtStartup),
+    closeToTray: status?.closeToTray ?? true,
+    trayDestroyWebview: status?.trayDestroyWebview ?? true,
+    autoElevateTask: Boolean(status?.autoElevateTask),
+    autoElevateTaskPathMismatch: Boolean(status?.autoElevateTaskPathMismatch),
+  };
 }
 
 export async function applyDesktopPrefs(prefs: {
@@ -383,6 +473,14 @@ export async function requestElevation(): Promise<{
   elevating?: boolean;
   message?: string;
 }> {
+  const internals = getTauriInternals();
+  if (internals?.invoke) {
+    await internals.invoke<boolean>("elevate_collector");
+    return {
+      elevating: true,
+      message: "正在切换至高权限 ETW 采集引擎，约 1.5 秒后自动无缝重连。",
+    };
+  }
   const res = await fetch(`${apiBase()}/api/v1/elevate`, {
     method: "POST",
     headers: authHeaders(),

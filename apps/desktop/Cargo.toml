@@ -1,6 +1,6 @@
 [package]
 name = "flowlens-desktop"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "FlowLens 本地流量走向与实时审计工作台"
 

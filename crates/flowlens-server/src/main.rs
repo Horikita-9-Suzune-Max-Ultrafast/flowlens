@@ -105,6 +105,149 @@ mod win_mem {
     }
 }
 
+#[cfg(windows)]
+mod win_elevate {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    const SW_HIDE: i32 = 0;
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    struct ComInitGuard(bool);
+
+    impl Drop for ComInitGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    fn to_wide_str(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn to_wide_os(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// Launches `exe_path` directly via Win32 `ShellExecuteW("runas", ..., SW_HIDE)`,
+    /// avoiding intermediate PowerShell scripts, console flashes, and pipe BrokenPipe crashes.
+    pub fn launch_elevated_native(
+        exe_path: &Path,
+        root_dir: &Path,
+        params_str: &str,
+    ) -> Result<(), isize> {
+        let hr = unsafe {
+            CoInitializeEx(
+                std::ptr::null_mut(),
+                COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+            )
+        };
+        let _com_guard = ComInitGuard(hr >= 0);
+
+        let verb = to_wide_str("runas");
+        let file = to_wide_os(exe_path.as_os_str());
+        let params = to_wide_str(params_str);
+        let dir = to_wide_os(root_dir.as_os_str());
+
+        let code = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                params.as_ptr(),
+                dir.as_ptr(),
+                SW_HIDE,
+            )
+        };
+        if code > 32 {
+            Ok(())
+        } else {
+            Err(code)
+        }
+    }
+}
+
+/// Formats a Windows-safe quoted CLI argument (escaping trailing backslashes before closing quote).
+fn quote_cli_arg(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                out.push(ch);
+                backslashes = 0;
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+fn build_elevated_args(root_dir: &FsPath, port: u16, token: &str) -> String {
+    format!(
+        "--root {} --mode live --port {} --token {}",
+        quote_cli_arg(&root_dir.to_string_lossy()),
+        port,
+        quote_cli_arg(token)
+    )
+}
+
+fn append_startup_error_log(root_dir: &FsPath, msg: &str) {
+    let data_dir = root_dir.join("data");
+    let _ = std::fs::create_dir_all(&data_dir);
+    let log_path = data_dir.join("server-error.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+    {
+        use std::io::Write;
+        let _ = writeln!(
+            file,
+            "[{}] {}",
+            Local::now().format("%Y-%m-%d %H:%M:%S"),
+            msg
+        );
+    }
+}
+
 #[cfg(not(windows))]
 mod win_mem {
     pub fn trim_working_set() {}
@@ -422,6 +565,7 @@ fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .route("/api/v1/rules", get(handle_rules))
         .route("/api/v1/mode", post(handle_set_mode))
         .route("/api/v1/elevate", post(handle_elevate))
+        .route("/api/v1/shutdown", post(handle_shutdown))
         .route("/api/v1/proxy/config", post(handle_proxy_config))
         .route("/api/v1/firewall", get(handle_firewall_list))
         .route("/api/v1/firewall/block", post(handle_firewall_block))
@@ -709,8 +853,9 @@ async fn handle_set_mode(
     Json(serde_json::json!({ "mode": next })).into_response()
 }
 
-/// Launches an elevated copy of `flowlens-server.exe` via Windows UAC (`RunAs`) on the same port & token,
-/// then gracefully exits this unprivileged process so the elevated collector seamlessly takes over.
+/// Launches an elevated copy of `flowlens-server.exe` directly via Win32 `ShellExecuteW("runas")`
+/// on the same port & token, then gracefully exits this unprivileged process so the elevated
+/// collector seamlessly takes over without any PowerShell wrapper or redirected stdout pipe.
 async fn handle_elevate(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(e) = check_auth(&headers, None, &state.token) {
         return e.into_response();
@@ -728,45 +873,16 @@ async fn handle_elevate(State(state): State<AppState>, headers: HeaderMap) -> Re
             )
                 .into_response();
         };
-        let exe_str = exe_path.to_string_lossy().replace('\'', "''");
-        let root_str = state.root_dir.to_string_lossy().replace('\'', "''");
-        let token_str = state.token.replace('\'', "''");
-        let port = state.port;
+        let root_dir = state.root_dir.clone();
+        let params = build_elevated_args(&root_dir, state.port, &state.token);
 
-        let data_dir = state.root_dir.join("data");
-        let _ = std::fs::create_dir_all(&data_dir);
-        let script_path = data_dir.join("launch-elevated.ps1");
-        let log_path = data_dir.join("elevated-server.log");
-        let log_str = log_path.to_string_lossy().replace('\'', "''");
-        let script_content = format!(
-            "Start-Sleep -Milliseconds 500\r\n\
-             $env:FLOWLENS_ROOT = '{}'\r\n\
-             $env:FLOWLENS_MODE = 'live'\r\n\
-             $env:FLOWLENS_PORT = '{}'\r\n\
-             $env:FLOWLENS_TOKEN = '{}'\r\n\
-             Set-Location '{}'\r\n\
-             & '{}' *>> '{}'\r\n",
-            root_str, port, token_str, root_str, exe_str, log_str
-        );
-        if let Err(err) = std::fs::write(&script_path, script_content) {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("写入提权启动脚本失败：{}", err),
-            )
-                .into_response();
-        }
-        let script_str = script_path.to_string_lossy().replace('\'', "''");
-        let launcher_arg = format!(
-            "Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Minimized -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','{}')",
-            script_str
-        );
-
-        let spawn_res = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", &launcher_arg])
-            .status();
+        let spawn_res = tokio::task::spawn_blocking(move || {
+            win_elevate::launch_elevated_native(&exe_path, &root_dir, &params)
+        })
+        .await;
 
         match spawn_res {
-            Ok(st) if st.success() => {
+            Ok(Ok(())) => {
                 tokio::spawn(async {
                     tokio::time::sleep(Duration::from_millis(350)).await;
                     std::process::exit(0);
@@ -777,9 +893,17 @@ async fn handle_elevate(State(state): State<AppState>, headers: HeaderMap) -> Re
                 }))
                 .into_response()
             }
-            _ => (
+            Ok(Err(code)) => (
                 StatusCode::BAD_REQUEST,
-                "UAC 提权请求被取消或无法拉起管理员进程。",
+                format!(
+                    "UAC 提权请求被取消或无法拉起管理员进程（错误码 {}）。",
+                    code
+                ),
+            )
+                .into_response(),
+            Err(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "提权启动任务异常中止，请重试。",
             )
                 .into_response(),
         }
@@ -789,6 +913,31 @@ async fn handle_elevate(State(state): State<AppState>, headers: HeaderMap) -> Re
     {
         (StatusCode::NOT_IMPLEMENTED, "仅 Windows 支持 UAC 提权").into_response()
     }
+}
+
+/// Gracefully flushes today's traffic ledger to SQLite and exits the collector process.
+/// Allows the unprivileged desktop shell to cleanly stop or restart an elevated collector
+/// without relying on `taskkill` (which fails with Access Denied across privilege levels).
+async fn handle_shutdown(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(e) = check_auth(&headers, None, &state.token) {
+        return e.into_response();
+    }
+    {
+        let live = lock_or_recover(&state.live_ledger);
+        let _ = state.log_store.save_totals_for_day(
+            &live.day,
+            live.total_rx,
+            live.total_tx,
+            live.recorded_secs(),
+            live.recording_since_ms,
+            &live.per_app,
+        );
+    }
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        std::process::exit(0);
+    });
+    Json(serde_json::json!({ "shuttingDown": true })).into_response()
 }
 
 async fn handle_proxy_config(
@@ -1482,7 +1631,7 @@ fn spawn_collector_loop(state: AppState, rules_dir: PathBuf) {
                             high_risk: false,
                         }
                     } else {
-                        let synth = pipeline.inspector.inspect(0, Some(key));
+                        let synth = pipeline.inspector.inspect_by_name(key);
                         AppTrafficSummary {
                             process_name: synth.name,
                             display_name: synth.display_name,
@@ -1619,11 +1768,18 @@ async fn main() -> anyhow::Result<()> {
     let initial_settings = load_settings(&settings_path);
     let pipeline_boot = EnrichmentPipeline::new(&rules_dir);
     let rules_catalog = Arc::new(pipeline_boot.rules.list_rules().to_vec());
-    let log_store = Arc::new(TrafficLogStore::open(
-        &db_path,
-        &logs_dir,
-        initial_settings.log_retention_days,
-    )?);
+    let log_store = Arc::new(
+        match TrafficLogStore::open(&db_path, &logs_dir, initial_settings.log_retention_days) {
+            Ok(store) => store,
+            Err(err) => {
+                append_startup_error_log(
+                    &root_dir,
+                    &format!("TrafficLogStore::open failed: {err:#}"),
+                );
+                return Err(err);
+            }
+        },
+    );
     log_store.set_jsonl_archive_enabled(initial_settings.jsonl_archive_enabled);
 
     let now_ms = Utc::now().timestamp_millis();
@@ -1686,11 +1842,14 @@ async fn main() -> anyhow::Result<()> {
         is_process_elevated(),
         token
     );
-    println!("FLOWLENS_READY http://{}?token={}", addr, token);
+    {
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "FLOWLENS_READY http://{}?token={}", addr, token);
+    }
 
     let mut listener = None;
     let mut last_err = None;
-    for _ in 0..12 {
+    for _ in 0..24 {
         match tokio::net::TcpListener::bind(addr).await {
             Ok(l) => {
                 listener = Some(l);
@@ -1705,12 +1864,17 @@ async fn main() -> anyhow::Result<()> {
     let listener = match listener {
         Some(l) => l,
         None => {
-            return Err(last_err
+            let err = last_err
                 .map(anyhow::Error::from)
-                .unwrap_or_else(|| anyhow::anyhow!("Failed to bind local address {}", addr)));
+                .unwrap_or_else(|| anyhow::anyhow!("Failed to bind local address {}", addr));
+            append_startup_error_log(&root_dir, &format!("TcpListener::bind({addr}) failed: {err:#}"));
+            return Err(err);
         }
     };
-    axum::serve(listener, app).await?;
+    if let Err(err) = axum::serve(listener, app).await {
+        append_startup_error_log(&root_dir, &format!("axum::serve failed: {err:#}"));
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -1876,5 +2040,25 @@ mod tests {
     fn runtime_rss_measurement_reports_positive_memory() {
         let rss = win_mem::current_rss_mb();
         assert!(rss > 0.0, "expected positive RSS MB on Windows, got {}", rss);
+    }
+
+    #[test]
+    fn quote_cli_arg_handles_spaces_trailing_slashes_and_quotes() {
+        assert_eq!(
+            quote_cli_arg(r"F:\antigravity-workspaces\flowlens\dist\FlowLens"),
+            r#""F:\antigravity-workspaces\flowlens\dist\FlowLens""#
+        );
+        assert_eq!(
+            quote_cli_arg(r"C:\Program Files\FlowLens\"),
+            r#""C:\Program Files\FlowLens\\""#
+        );
+        assert_eq!(
+            build_elevated_args(
+                FsPath::new(r"F:\my apps\FlowLens"),
+                17920,
+                "flowlens-dev-local-token"
+            ),
+            r#"--root "F:\my apps\FlowLens" --mode live --port 17920 --token "flowlens-dev-local-token""#
+        );
     }
 }

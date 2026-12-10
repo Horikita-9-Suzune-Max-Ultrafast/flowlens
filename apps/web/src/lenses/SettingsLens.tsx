@@ -6,6 +6,7 @@ import {
   Keyboard,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
@@ -31,7 +32,10 @@ interface SettingsLensProps {
   desktopStatus: DesktopStatus;
   saving: boolean;
   saveFeedback: string | null;
+  autoElevateBusy: boolean;
+  autoElevateFeedback: string | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  onToggleAutoElevateTask: (enabled: boolean) => Promise<void>;
   onTodayReset: () => void;
 }
 
@@ -102,7 +106,10 @@ export function SettingsLens({
   desktopStatus,
   saving,
   saveFeedback,
+  autoElevateBusy,
+  autoElevateFeedback,
   onUpdateSettings,
+  onToggleAutoElevateTask,
   onTodayReset,
 }: SettingsLensProps) {
   const [metrics, setMetrics] = useState<RuntimeMetrics | null>(null);
@@ -501,21 +508,98 @@ export function SettingsLens({
             }
           />
 
-          <div style={{ padding: "11px 0 8px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontSize: 13.5, fontWeight: 600 }}>开机静默启动到系统托盘</div>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2, lineHeight: 1.45 }}>
-                {desktopStatus.isTauri
-                  ? "写入当前用户 HKCU 启动项（--minimized），开机自动无窗后台记录今日流量"
-                  : "当前为浏览器预览模式，开机静默启动需在 FlowLens 桌面客户端内启用"}
+          <SettingRow
+            title="开机静默启动到系统托盘"
+            description={
+              desktopStatus.isTauri
+                ? "写入当前用户 HKCU 启动项（--minimized），开机自动无窗后台记录今日流量"
+                : "当前为浏览器预览模式，开机静默启动需在 FlowLens 桌面客户端内启用"
+            }
+            control={
+              <ToggleSwitch
+                checked={settings.launchAtStartup}
+                disabled={!desktopStatus.isTauri}
+                label="开机静默启动到系统托盘"
+                onChange={(next) => onUpdateSettings({ launchAtStartup: next })}
+              />
+            }
+          />
+
+          <div style={{ padding: "11px 0 8px", display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 600 }}>免 UAC 自动提权（Windows 计划任务）</span>
+                  {desktopStatus.isTauri && desktopStatus.autoElevateTask && !desktopStatus.autoElevateTaskPathMismatch && (
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        fontSize: 11,
+                        fontWeight: 600,
+                        padding: "1px 7px",
+                        borderRadius: 999,
+                        color: "var(--flow-direct)",
+                        background: "var(--bg-elevated)",
+                        border: "1px solid var(--border-subtle)",
+                      }}
+                    >
+                      <ShieldCheck size={11} />
+                      已启用
+                    </span>
+                  )}
+                  {desktopStatus.isTauri && desktopStatus.autoElevateTask && desktopStatus.autoElevateTaskPathMismatch && (
+                    <span
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 600,
+                        padding: "1px 7px",
+                        borderRadius: 999,
+                        color: "var(--flow-tx-base)",
+                        background: "var(--bg-elevated)",
+                        border: "1px solid var(--border-subtle)",
+                      }}
+                    >
+                      路径需更新
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2, lineHeight: 1.45 }}>
+                  {!desktopStatus.isTauri
+                    ? "当前为浏览器预览模式，免 UAC 自动提权需在 FlowLens 桌面客户端内启用"
+                    : desktopStatus.autoElevateTask && desktopStatus.autoElevateTaskPathMismatch
+                      ? "检测到 FlowLens 目录已移动，计划任务仍指向旧路径；点击「重新校准」同步当前目录后即可恢复零弹窗提权"
+                      : desktopStatus.autoElevateTask
+                        ? "已注册最高权限计划任务（FlowLensElevatedCollector），开机登录与日常打开均自动免弹窗启用原生 ETW 字节计量"
+                        : "首次开启需确认 1 次 UAC 注册最高权限计划任务；此后登录系统与打开应用均自动免弹窗启用管理员 ETW 采集"}
+                </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                {desktopStatus.isTauri && desktopStatus.autoElevateTask && desktopStatus.autoElevateTaskPathMismatch && (
+                  <button
+                    type="button"
+                    className="fl-btn fl-btn-primary"
+                    style={{ height: 28, fontSize: 12 }}
+                    disabled={autoElevateBusy}
+                    onClick={() => void onToggleAutoElevateTask(true)}
+                  >
+                    {autoElevateBusy ? "校准中..." : "重新校准"}
+                  </button>
+                )}
+                <ToggleSwitch
+                  checked={desktopStatus.autoElevateTask}
+                  disabled={!desktopStatus.isTauri || autoElevateBusy}
+                  label="免 UAC 自动提权（Windows 计划任务）"
+                  onChange={(next) => void onToggleAutoElevateTask(next)}
+                />
               </div>
             </div>
-            <ToggleSwitch
-              checked={settings.launchAtStartup}
-              disabled={!desktopStatus.isTauri}
-              label="开机静默启动到系统托盘"
-              onChange={(next) => onUpdateSettings({ launchAtStartup: next })}
-            />
+            {autoElevateFeedback && (
+              <div style={{ fontSize: 12, color: "var(--flow-rx-base)", fontWeight: 500 }}>
+                {autoElevateFeedback}
+              </div>
+            )}
           </div>
         </div>
       </div>

@@ -27,8 +27,12 @@ interface AppRankingLensProps {
   isElevated: boolean;
   elevating: boolean;
   elevateMsg: string | null;
+  isTauriDesktop: boolean;
+  autoElevateTask: boolean;
+  autoElevateBusy: boolean;
   rateUnit: RateUnit;
   onRequestElevate: () => void;
+  onEnableAutoElevate: () => void;
   onSelectFlow: (entry: TrafficLogEntry) => void;
   onJumpToAppLogs: (processName: string) => void;
 }
@@ -48,8 +52,12 @@ export function AppRankingLens({
   isElevated,
   elevating,
   elevateMsg,
+  isTauriDesktop,
+  autoElevateTask,
+  autoElevateBusy,
   rateUnit,
   onRequestElevate,
+  onEnableAutoElevate,
   onSelectFlow,
   onJumpToAppLogs,
 }: AppRankingLensProps) {
@@ -83,7 +91,26 @@ export function AppRankingLens({
       }
     };
 
-    const sorted = [...list].sort((a, b) => {
+    const deduped = new Map<string, AppTrafficSummary>();
+    for (const r of list) {
+      const k = r.processName.toLowerCase();
+      const prev = deduped.get(k);
+      if (!prev) {
+        deduped.set(k, { ...r });
+      } else {
+        prev.rxBps += r.rxBps;
+        prev.txBps += r.txBps;
+        prev.rxBytes += r.rxBytes;
+        prev.txBytes += r.txBytes;
+        prev.activeFlows += r.activeFlows;
+        prev.proxyCount += r.proxyCount;
+        prev.directCount += r.directCount;
+        prev.rejectCount += r.rejectCount;
+        prev.highRisk = prev.highRisk || r.highRisk;
+      }
+    }
+
+    const sorted = Array.from(deduped.values()).sort((a, b) => {
       const diff = metricOf(b) - metricOf(a);
       if (diff !== 0) return diff;
       const bytesDiff = b.rxBytes + b.txBytes - (a.rxBytes + a.txBytes);
@@ -165,19 +192,46 @@ export function AppRankingLens({
               当前为普通用户态连接快照（未提权无法读取内核字节速率）。点击右侧按钮提权启用原生 ETW 字节计量。
             </span>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, flexWrap: "wrap" }}>
             {elevateMsg && (
               <span style={{ fontSize: 12, color: "var(--flow-rx-base)" }}>{elevateMsg}</span>
             )}
-            <button
-              type="button"
-              className="fl-btn fl-btn-primary"
-              disabled={elevating}
-              onClick={onRequestElevate}
-            >
-              <ShieldCheck size={14} />
-              {elevating ? "正在拉起 UAC 提权..." : "一键提权启用实时速率"}
-            </button>
+            {isTauriDesktop && !autoElevateTask ? (
+              <>
+                <button
+                  type="button"
+                  className="fl-btn fl-btn-primary"
+                  disabled={autoElevateBusy || elevating}
+                  onClick={onEnableAutoElevate}
+                  title="首次确认 1 次 UAC 注册 Windows 计划任务，之后开机与日常启动均自动免弹窗提权"
+                >
+                  <ShieldCheck size={14} />
+                  {autoElevateBusy ? "正在配置免 UAC..." : "开启永久免 UAC 提权"}
+                </button>
+                <button
+                  type="button"
+                  className="fl-btn"
+                  disabled={elevating || autoElevateBusy}
+                  onClick={onRequestElevate}
+                >
+                  {elevating ? "正在提权..." : "仅本次提权"}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="fl-btn fl-btn-primary"
+                disabled={elevating}
+                onClick={onRequestElevate}
+              >
+                <ShieldCheck size={14} />
+                {elevating
+                  ? "正在拉起高权限引擎..."
+                  : autoElevateTask
+                    ? "立即免弹窗启用实时速率"
+                    : "一键提权启用实时速率"}
+              </button>
+            )}
           </div>
         </div>
       )}

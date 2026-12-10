@@ -5,6 +5,7 @@ use flowlens_proto::{
 use std::collections::HashMap;
 
 const MAX_NODES_PER_COLUMN: usize = 6;
+const MAX_GLOBE_ARCS: usize = 36;
 const ORIGIN_LAT: f64 = 31.23;
 const ORIGIN_LON: f64 = 121.47;
 
@@ -44,8 +45,7 @@ impl FlowAggregator {
         let mut raw_edges_2: HashMap<(String, String), EdgeAcc> = HashMap::new();
         let mut raw_edges_3: HashMap<(String, String), EdgeAcc> = HashMap::new();
 
-        let mut globe_arcs: Vec<GlobeArc> = Vec::new();
-        let mut seen_arcs = std::collections::HashSet::new();
+        let mut arc_acc: HashMap<String, (GlobeArc, u64, u64)> = HashMap::new();
 
         for e in entries {
             let throughput = e.rx_bps.saturating_add(e.tx_bps);
@@ -125,7 +125,7 @@ impl FlowAggregator {
             accumulate_edge(&mut raw_edges_2, (&chan_id, &svc_id), e);
             accumulate_edge(&mut raw_edges_3, (&svc_id, &reg_id), e);
 
-            // Build deduplicated 3D globe arcs for non-local flows
+            // Aggregate deduplicated 3D/2D globe arcs for non-local flows, summing parallel sockets
             if e.geo.country_code != "LAN" {
                 let arc_key = format!(
                     "{}-{}-{}",
@@ -133,29 +133,74 @@ impl FlowAggregator {
                     e.proxy_node.as_deref().unwrap_or("direct"),
                     e.geo.country_code
                 );
-                if seen_arcs.insert(arc_key) && globe_arcs.len() < 18 {
-                    globe_arcs.push(GlobeArc {
-                        id: format!("arc-{}", e.id),
-                        flow_id: e.id.clone(),
-                        app_name: e.process.display_name.clone(),
-                        target_host: e.remote_host.clone(),
-                        service_name: e.service_name.clone(),
-                        policy_action: e.policy_action,
-                        proxy_node: e.proxy_node.clone(),
-                        origin_lat: ORIGIN_LAT,
-                        origin_lon: ORIGIN_LON,
-                        proxy_lat: e.proxy_geo.as_ref().map(|g| g.lat),
-                        proxy_lon: e.proxy_geo.as_ref().map(|g| g.lon),
-                        target_lat: e.geo.lat,
-                        target_lon: e.geo.lon,
-                        target_country: e.geo.country_name.clone(),
-                        rx_bps: e.rx_bps,
-                        tx_bps: e.tx_bps,
-                        risk_level: e.risk_level,
-                    });
+                let total_bytes = e.rx_bytes.saturating_add(e.tx_bytes);
+                match arc_acc.get_mut(&arc_key) {
+                    Some((existing, best_rate, acc_bytes)) => {
+                        existing.rx_bps = existing.rx_bps.saturating_add(e.rx_bps);
+                        existing.tx_bps = existing.tx_bps.saturating_add(e.tx_bps);
+                        existing.risk_level = existing.risk_level.max(e.risk_level);
+                        *acc_bytes = acc_bytes.saturating_add(total_bytes);
+                        if throughput > *best_rate {
+                            *best_rate = throughput;
+                            existing.flow_id = e.id.clone();
+                            existing.app_name = e.process.display_name.clone();
+                        }
+                    }
+                    None => {
+                        arc_acc.insert(
+                            arc_key,
+                            (
+                                GlobeArc {
+                                    id: format!("arc-{}", e.id),
+                                    flow_id: e.id.clone(),
+                                    app_name: e.process.display_name.clone(),
+                                    target_host: e.remote_host.clone(),
+                                    service_name: e.service_name.clone(),
+                                    policy_action: e.policy_action,
+                                    proxy_node: e.proxy_node.clone(),
+                                    origin_lat: ORIGIN_LAT,
+                                    origin_lon: ORIGIN_LON,
+                                    proxy_lat: e.proxy_geo.as_ref().map(|g| g.lat),
+                                    proxy_lon: e.proxy_geo.as_ref().map(|g| g.lon),
+                                    target_lat: e.geo.lat,
+                                    target_lon: e.geo.lon,
+                                    target_country: e.geo.country_name.clone(),
+                                    rx_bps: e.rx_bps,
+                                    tx_bps: e.tx_bps,
+                                    risk_level: e.risk_level,
+                                },
+                                throughput,
+                                total_bytes,
+                            ),
+                        );
+                    }
                 }
             }
         }
+
+        // Prioritize high-risk and highest live-throughput routes so idle 0 B/s sockets never crowd out active traffic
+        let mut sorted_arcs: Vec<(GlobeArc, u64)> = arc_acc
+            .into_values()
+            .map(|(arc, _, acc_bytes)| (arc, acc_bytes))
+            .collect();
+        sorted_arcs.sort_by(|(a, a_bytes), (b, b_bytes)| {
+            let a_high = a.risk_level == RiskLevel::High || a.policy_action == PolicyAction::Reject;
+            let b_high = b.risk_level == RiskLevel::High || b.policy_action == PolicyAction::Reject;
+            b_high
+                .cmp(&a_high)
+                .then_with(|| {
+                    b.rx_bps
+                        .saturating_add(b.tx_bps)
+                        .cmp(&a.rx_bps.saturating_add(a.tx_bps))
+                })
+                .then_with(|| b_bytes.cmp(a_bytes))
+                .then_with(|| a.target_host.cmp(&b.target_host))
+        });
+        let globe_arcs: Vec<GlobeArc> = sorted_arcs
+            .into_iter()
+            .take(MAX_GLOBE_ARCS)
+            .map(|(arc, _)| arc)
+            .collect();
 
         // Collapse long-tail nodes in each column into an explicit "其他低流量" bucket
         let (app_nodes, app_remap) = self.finalize_column(app_acc, SankeyColumn::App, "其他低流量应用");
@@ -482,5 +527,24 @@ mod tests {
         assert_eq!(app_nodes.len(), MAX_NODES_PER_COLUMN + 1);
         assert!(app_nodes.iter().any(|n| n.is_other_bucket));
         assert_eq!(bucket.active_flows, 10);
+    }
+
+    #[test]
+    fn prioritizes_active_high_throughput_globe_arcs_and_aggregates_duplicates() {
+        let mut agg = FlowAggregator::new();
+        let mut flows: Vec<_> = (0..45).map(|i| mk_flow(i, 0, 0)).collect();
+        // Put high-throughput flow at the very end so unsorted truncation would have dropped it
+        let mut hot = mk_flow(99, 2_500_000, 400_000);
+        hot.remote_host = "api.github.com".to_string();
+        let mut hot_dup = mk_flow(100, 500_000, 100_000);
+        hot_dup.remote_host = "api.github.com".to_string();
+        flows.push(hot);
+        flows.push(hot_dup);
+
+        let (_, _, arcs) = agg.build_frame_components(1700000000000, &flows);
+        assert_eq!(arcs.len(), MAX_GLOBE_ARCS);
+        assert_eq!(arcs[0].target_host, "api.github.com");
+        assert_eq!(arcs[0].rx_bps, 3_000_000);
+        assert_eq!(arcs[0].tx_bps, 500_000);
     }
 }

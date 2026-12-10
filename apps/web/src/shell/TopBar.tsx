@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Moon, Settings, ShieldCheck, Sun } from "lucide-react";
-import { useState } from "react";
+import { useState, type MouseEvent } from "react";
 import type {
   ActiveLens,
   CollectorMode,
@@ -24,12 +24,21 @@ interface TopBarProps {
   theme: ResolvedTheme;
   rateUnit: RateUnit;
   activeLens: ActiveLens;
+  isTauriDesktop: boolean;
+  isMaximized: boolean;
   onToggleTheme: () => void;
   onSwitchMode: (mode: "live" | "replay") => void;
   onRequestElevate: () => void;
   onOpenProxySettings: () => void;
   onOpenSettings: () => void;
+  onWindowMinimize: () => void;
+  onWindowToggleMaximize: () => void;
+  onWindowClose: () => void;
+  onWindowStartDragging: () => void;
 }
+
+const INTERACTIVE_SELECTOR =
+  "button, a, input, select, textarea, [role='tablist'], [data-no-drag='true']";
 
 export function TopBar({
   mode,
@@ -46,11 +55,17 @@ export function TopBar({
   theme,
   rateUnit,
   activeLens,
+  isTauriDesktop,
+  isMaximized,
   onToggleTheme,
   onSwitchMode,
   onRequestElevate,
   onOpenProxySettings,
   onOpenSettings,
+  onWindowMinimize,
+  onWindowToggleMaximize,
+  onWindowClose,
+  onWindowStartDragging,
 }: TopBarProps) {
   const isReplay = mode === "replayMock";
   const [iconLoadFailed, setIconLoadFailed] = useState(false);
@@ -60,10 +75,36 @@ export function TopBar({
     ? `下行 ${formatBytes(totalRxBytes)} / 上行 ${formatBytes(totalTxBytes)}`
     : `下行 ${formatBytes(totalRxBytes)} / 上行 ${formatBytes(totalTxBytes)}，已运行记录 ${formatRecordingDuration(todayRecordedSecs)}（仅计运行与后台驻留期）`;
 
+  const handleHeaderMouseDown = (e: MouseEvent<HTMLElement>) => {
+    if (!isTauriDesktop || e.button !== 0 || e.detail > 1) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest(INTERACTIVE_SELECTOR)) return;
+    onWindowStartDragging();
+  };
+
+  const handleHeaderDoubleClick = (e: MouseEvent<HTMLElement>) => {
+    if (!isTauriDesktop) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest(INTERACTIVE_SELECTOR)) return;
+    onWindowToggleMaximize();
+  };
+
   return (
-    <header className="fl-top">
-      <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 9, flexShrink: 0 }}>
+    <header
+      className="fl-top"
+      data-desktop={isTauriDesktop ? "true" : undefined}
+      data-tauri-drag-region={isTauriDesktop ? "" : undefined}
+      onMouseDown={handleHeaderMouseDown}
+      onDoubleClick={handleHeaderDoubleClick}
+    >
+      <div
+        data-tauri-drag-region={isTauriDesktop ? "" : undefined}
+        style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0 }}
+      >
+        <div
+          data-tauri-drag-region={isTauriDesktop ? "" : undefined}
+          style={{ display: "flex", alignItems: "center", gap: 9, flexShrink: 0 }}
+        >
           {!iconLoadFailed ? (
             <img
               src="/favicon.png"
@@ -234,7 +275,8 @@ export function TopBar({
           type="button"
           className="fl-btn"
           style={{
-            width: 32,
+            width: 30,
+            height: 30,
             padding: 0,
             borderColor: activeLens === "settings" ? "var(--flow-rx-base)" : undefined,
             color: activeLens === "settings" ? "var(--flow-rx-base)" : undefined,
@@ -250,13 +292,83 @@ export function TopBar({
         <button
           type="button"
           className="fl-btn"
-          style={{ width: 32, padding: 0 }}
+          style={{ width: 30, height: 30, padding: 0 }}
           onClick={onToggleTheme}
           title={theme === "dark" ? "切换至精工浅白主题" : "切换至深岩墨主题"}
           aria-label="切换深浅主题"
         >
           {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
         </button>
+
+        {isTauriDesktop && (
+          <div className="fl-win-controls" role="group" aria-label="窗口控制" data-no-drag="true">
+            <button
+              type="button"
+              className="fl-win-btn"
+              onClick={onWindowMinimize}
+              title="最小化"
+              aria-label="最小化窗口"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                <path d="M1 5.5H9" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="fl-win-btn"
+              onClick={onWindowToggleMaximize}
+              title={isMaximized ? "向下还原" : "最大化"}
+              aria-label={isMaximized ? "向下还原窗口" : "最大化窗口"}
+            >
+              {isMaximized ? (
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <path
+                    d="M3.2 3.2V1.8C3.2 1.47 3.47 1.2 3.8 1.2H8.2C8.53 1.2 8.8 1.47 8.8 1.8V6.2C8.8 6.53 8.53 6.8 8.2 6.8H6.8"
+                    stroke="currentColor"
+                    strokeWidth="1.05"
+                  />
+                  <rect
+                    x="1.2"
+                    y="3.2"
+                    width="5.6"
+                    height="5.6"
+                    rx="0.9"
+                    stroke="currentColor"
+                    strokeWidth="1.05"
+                  />
+                </svg>
+              ) : (
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <rect
+                    x="1.35"
+                    y="1.35"
+                    width="7.3"
+                    height="7.3"
+                    rx="1.1"
+                    stroke="currentColor"
+                    strokeWidth="1.1"
+                  />
+                </svg>
+              )}
+            </button>
+            <button
+              type="button"
+              className="fl-win-btn fl-win-btn-close"
+              onClick={onWindowClose}
+              title="关闭窗口"
+              aria-label="关闭窗口"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                <path
+                  d="M1.8 1.8L8.2 8.2M8.2 1.8L1.8 8.2"
+                  stroke="currentColor"
+                  strokeWidth="1.18"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

@@ -1,9 +1,9 @@
 # FlowLens 跨会话交接文档（Handoff）
 
-- **更新时间**：2026-12-07（v0.2 Precision Light · Ultra-Lightweight · Smooth Motion）
-- **项目目录**：`F:\antigravity-workspaces\flowlens`（独立 Git 仓库，已打安全回滚基线标签 `v0.1.0-baseline` @ `6d3e74a`，尚未推送远端）
-- **成品便携桌面包**：`F:\antigravity-workspaces\flowlens\dist\FlowLens\FlowLens.exe`（7.07 MB）+ `flowlens-server.exe`（10.01 MB）
-- **桌面快捷方式**：`C:\Users\Umino Miyako\Desktop\FlowLens.lnk` → `F:\antigravity-workspaces\flowlens\dist\FlowLens\FlowLens.exe`
+- **更新时间**：2026-12-10（v0.3.0 Zero-UAC Task Scheduler Auto-Elevation · Frameless Desktop Shell · 3D/2D Global Routes）
+- **项目目录**：`F:\antigravity-workspaces\flowlens`（独立 Git 仓库，已打标签 `v0.1.0-baseline`、`v0.2.0`、`v0.3.0`）
+- **成品便携桌面包**：`dist\FlowLens\FlowLens.exe` + `flowlens-server.exe`
+- **桌面快捷方式**：`%USERPROFILE%\Desktop\FlowLens.lnk` → `dist\FlowLens\FlowLens.exe`
 
 ---
 

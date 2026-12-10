@@ -80,26 +80,30 @@ impl ProcessInspector {
     }
 
     pub fn inspect(&self, pid: u32, hint_name: Option<&str>) -> ProcessIdentity {
-        if let Some(proc_info) = self.system.process(Pid::from_u32(pid)) {
-            let raw_name = proc_info.name().to_string_lossy().to_string();
-            let exe_path = proc_info
-                .exe()
-                .map(|p| p.to_string_lossy().to_string());
-            let parent_name = proc_info
-                .parent()
-                .and_then(|ppid| self.system.process(ppid))
-                .map(|p| p.name().to_string_lossy().to_string());
-            let svchost_service = if raw_name.eq_ignore_ascii_case("svchost.exe") {
-                self.svchost_services.get(&pid).cloned()
-            } else {
-                None
-            };
-            return build_identity(pid, raw_name, exe_path, parent_name, svchost_service);
+        // Windows PID 0 is the kernel "System Idle Process" ("Idle"); never resolve
+        // synthetic/offline lookups or released sockets (pid == 0) to "Idle".
+        if pid != 0 {
+            if let Some(proc_info) = self.system.process(Pid::from_u32(pid)) {
+                let raw_name = proc_info.name().to_string_lossy().to_string();
+                let exe_path = proc_info
+                    .exe()
+                    .map(|p| p.to_string_lossy().to_string());
+                let parent_name = proc_info
+                    .parent()
+                    .and_then(|ppid| self.system.process(ppid))
+                    .map(|p| p.name().to_string_lossy().to_string());
+                let svchost_service = if raw_name.eq_ignore_ascii_case("svchost.exe") {
+                    self.svchost_services.get(&pid).cloned()
+                } else {
+                    None
+                };
+                return build_identity(pid, raw_name, exe_path, parent_name, svchost_service);
+            }
         }
 
         let fallback_name = hint_name
             .filter(|s| !s.is_empty())
-            .unwrap_or("system")
+            .unwrap_or("System")
             .to_string();
         let svchost_service = if fallback_name.eq_ignore_ascii_case("svchost.exe") {
             self.svchost_services
@@ -110,6 +114,22 @@ impl ProcessInspector {
             None
         };
         build_identity(pid, fallback_name, None, None, svchost_service)
+    }
+
+    /// Resolves friendly process metadata strictly from a stored process name (e.g. closed apps
+    /// loaded from today's SQLite ledger) without touching live OS PID tables.
+    pub fn inspect_by_name(&self, process_name: &str) -> ProcessIdentity {
+        let name = if process_name.trim().is_empty() {
+            "System".to_string()
+        } else {
+            process_name.trim().to_string()
+        };
+        let svchost_service = if name.eq_ignore_ascii_case("svchost.exe") {
+            Some("Windows 系统宿主服务".to_string())
+        } else {
+            None
+        };
+        build_identity(0, name, None, None, svchost_service)
     }
 }
 
@@ -157,6 +177,7 @@ fn build_identity(
             };
             (label, Some("OpenJS Foundation"), true, "node")
         }
+        "system" => ("System", Some("Microsoft Windows"), true, "windows"),
         "svchost.exe" => (
             svchost_service
                 .as_deref()
@@ -289,5 +310,27 @@ fn translate_windows_service(svc: &str) -> String {
         "nlasvc" => "网络连通性探测 NLA".to_string(),
         "iphlpsvc" => "IP 隧道辅助服务".to_string(),
         _ => svc.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pid_zero_hint_and_inspect_by_name_never_resolve_to_idle() {
+        let inspector = ProcessInspector::new();
+
+        let by_hint = inspector.inspect(0, Some("pwsh.exe"));
+        assert_eq!(by_hint.name, "pwsh.exe");
+        assert_eq!(by_hint.display_name, "pwsh.exe");
+
+        let by_name = inspector.inspect_by_name("chrome.exe");
+        assert_eq!(by_name.name, "chrome.exe");
+        assert_eq!(by_name.display_name, "Google Chrome");
+
+        let sys = inspector.inspect(0, None);
+        assert_eq!(sys.name, "System");
+        assert_eq!(sys.display_name, "System");
     }
 }

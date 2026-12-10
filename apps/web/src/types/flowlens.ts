@@ -240,6 +240,8 @@ export interface DesktopStatus {
   launchAtStartup: boolean;
   closeToTray: boolean;
   trayDestroyWebview: boolean;
+  autoElevateTask: boolean;
+  autoElevateTaskPathMismatch: boolean;
 }
 
 export interface LogQueryResponse {

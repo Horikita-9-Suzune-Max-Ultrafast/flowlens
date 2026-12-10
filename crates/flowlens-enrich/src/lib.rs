@@ -41,28 +41,38 @@ impl EnrichmentPipeline {
             .unwrap_or_else(|| raw.remote_ip.clone());
 
         let is_local = geo_asn::is_local_or_private(&raw.remote_ip, &remote_host);
+        let is_fake_tun = geo_asn::is_fake_ip(&raw.remote_ip);
         let geo = geo_asn::resolve_geo(&raw.remote_ip, &remote_host);
 
         let policy_action = raw.policy_action.unwrap_or_else(|| {
             if is_local {
                 PolicyAction::Local
+            } else if is_fake_tun {
+                PolicyAction::Proxy
             } else {
                 PolicyAction::Direct
+            }
+        });
+
+        let proxy_node = raw.proxy_node.or_else(|| {
+            if is_fake_tun && policy_action == PolicyAction::Proxy {
+                Some("TUN 虚拟隧道".to_string())
+            } else {
+                None
             }
         });
 
         let route_channel = match policy_action {
             PolicyAction::Proxy => format!(
                 "代理 {}",
-                raw.proxy_node.as_deref().unwrap_or("默认节点")
+                proxy_node.as_deref().unwrap_or("默认节点")
             ),
             PolicyAction::Direct => "直连网卡".to_string(),
             PolicyAction::Reject => "规则拦截 REJECT".to_string(),
             PolicyAction::Local => "本机环回与局域网".to_string(),
         };
 
-        let proxy_geo = raw
-            .proxy_node
+        let proxy_geo = proxy_node
             .as_deref()
             .map(geo_asn::resolve_proxy_node_geo);
 
@@ -87,7 +97,7 @@ impl EnrichmentPipeline {
             raw.kind,
             &process.display_name,
             policy_action,
-            raw.proxy_node.as_deref(),
+            proxy_node.as_deref(),
             &sem.service_name,
             &sem.description,
         );
@@ -100,7 +110,7 @@ impl EnrichmentPipeline {
             status: raw.status,
             policy_action,
             route_channel,
-            proxy_node: raw.proxy_node,
+            proxy_node,
             matched_rule: raw.matched_rule,
             matched_rule_summary,
             process,
