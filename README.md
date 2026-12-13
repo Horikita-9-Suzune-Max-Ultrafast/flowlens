@@ -16,7 +16,7 @@
 
 <br />
 
-**[下载便携版 v0.3.0](https://github.com/Horikita-9-Suzune-Max-Ultrafast/flowlens/releases/latest)** &nbsp;·&nbsp;
+**[下载便携版 v0.4.0](https://github.com/Horikita-9-Suzune-Max-Ultrafast/flowlens/releases/latest)** &nbsp;·&nbsp;
 **[视觉画廊](#实机视觉画廊)** &nbsp;·&nbsp;
 **[核心能力](#核心亮点)** &nbsp;·&nbsp;
 **[方案对比](#对比传统网络监控工具)** &nbsp;·&nbsp;
@@ -123,7 +123,7 @@
 
 ## 对比传统网络监控工具
 
-| 能力维度 | **FlowLens v0.3.0** | Windows 资源监视器 | 传统抓包 / 商业防火墙软件 |
+| 能力维度 | **FlowLens v0.4.0** | Windows 资源监视器 | 传统抓包 / 商业防火墙软件 |
 | :--- | :---: | :---: | :---: |
 | **无需内核驱动（零蓝屏风险）** | 原生 ETW 零驱动 | 原生 | 多数依赖 Npcap / WFP 驱动 |
 | **后台常驻内存占用** | **~5–7 MB**（托盘销毁 WebView2） | ~20–40 MB | ~120–400 MB |
@@ -138,7 +138,7 @@
 
 ### 1. 下载便携版（开箱即用，约 7 MB）
 
-1. 前往 **[GitHub Releases](https://github.com/Horikita-9-Suzune-Max-Ultrafast/flowlens/releases/latest)** 下载 `FlowLens-v0.3.0-windows-x64-portable.zip`（可选核对 `SHA256SUMS.txt`）。
+1. 前往 **[GitHub Releases](https://github.com/Horikita-9-Suzune-Max-Ultrafast/flowlens/releases/latest)** 下载 `FlowLens-v0.4.0-windows-x64-portable.zip`（可选核对 `SHA256SUMS.txt`）。
 2. 解压至任意固定目录（如 `D:\Apps\FlowLens\`），双击运行 **`FlowLens.exe`**。
 3. 点击首页顶部提示条中的 **「开启永久免 UAC 提权」**（或在 `设置中心 → 轻量与后台驻留` 中开启开关），确认这 **1 次 UAC** 后，即可立即启用原生 ETW 实时字节计量，此后开机与重启永不再弹窗。
 
