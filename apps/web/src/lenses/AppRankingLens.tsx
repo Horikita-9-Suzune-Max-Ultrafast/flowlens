@@ -460,8 +460,25 @@ export function AppRankingLens({
                     </span>
 
                     <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 5 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                        <AppIcon iconKey={row.iconKey} size={16} />
+                      <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
+                        <span
+                          className="fl-app-icon-well"
+                          style={{
+                            color: row.highRisk
+                              ? "var(--flow-reject)"
+                              : isIdleToday
+                                ? "var(--text-muted)"
+                                : "var(--flow-rx-base)",
+                            background: row.highRisk
+                              ? "var(--accent-reject-soft)"
+                              : isIdleToday
+                                ? "var(--bg-elevated)"
+                                : "var(--accent-rx-soft)",
+                            borderColor: "transparent",
+                          }}
+                        >
+                          <AppIcon iconKey={row.iconKey} size={14} />
+                        </span>
                         <span
                           style={{
                             fontSize: 13.5,

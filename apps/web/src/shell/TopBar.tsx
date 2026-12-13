@@ -192,32 +192,36 @@ export function TopBar({
         className="tabular hidden sm:flex"
         style={{
           alignItems: "center",
-          gap: 18,
-          fontSize: 13.5,
+          gap: 14,
+          fontSize: 13,
           fontWeight: 600,
           flexShrink: 0,
         }}
       >
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--flow-rx-shift)" }}>
-          <ArrowDown size={14} strokeWidth={2.2} />
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--flow-rx-base)" }}>
+          <ArrowDown size={13.5} strokeWidth={2.2} />
           {formatRate(globalRxBps, rateUnit)}
         </span>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--flow-tx-base)" }}>
-          <ArrowUp size={14} strokeWidth={2.2} />
+          <ArrowUp size={13.5} strokeWidth={2.2} />
           {formatRate(globalTxBps, rateUnit)}
         </span>
+        <span className="fl-top-sep hidden md:inline-block" aria-hidden="true" />
         <span
           className="hidden md:inline"
-          style={{ color: "var(--text-primary)", fontWeight: 500, fontSize: 13 }}
+          style={{ color: "var(--text-primary)", fontWeight: 500, fontSize: 12.5 }}
           title={dailyTooltip}
         >
-          {dailyLabel} {formatBytes(totalRxBytes + totalTxBytes)}
+          <span style={{ color: "var(--text-muted)", marginRight: 5 }}>{dailyLabel}</span>
+          {formatBytes(totalRxBytes + totalTxBytes)}
         </span>
+        <span className="fl-top-sep hidden xl:inline-block" aria-hidden="true" />
         <span
           className="hidden xl:inline"
-          style={{ color: "var(--text-secondary)", fontWeight: 500, fontSize: 13 }}
+          style={{ color: "var(--text-secondary)", fontWeight: 500, fontSize: 12.5 }}
         >
-          活跃连接 {activeConnections}
+          <span style={{ color: "var(--text-muted)", marginRight: 5 }}>活跃连接</span>
+          {activeConnections}
         </span>
       </div>
 

@@ -149,9 +149,8 @@ fn build_identity(
     let lower = name.to_ascii_lowercase();
     let (display_name, signer, signed, icon_key) = match lower.as_str() {
         "chrome.exe" => ("Google Chrome", Some("Google LLC"), true, "chrome"),
-        "msedge.exe" | "msedgewebview2.exe" => {
-            ("Microsoft Edge", Some("Microsoft Corporation"), true, "edge")
-        }
+        "msedge.exe" => ("Microsoft Edge", Some("Microsoft Corporation"), true, "edge"),
+        "msedgewebview2.exe" => ("Edge WebView2", Some("Microsoft Corporation"), true, "edge"),
         "firefox.exe" => ("Firefox 浏览器", Some("Mozilla Corporation"), true, "firefox"),
         "steam.exe" | "steamwebhelper.exe" => ("Steam 客户端", Some("Valve Corp."), true, "steam"),
         "wechat.exe" | "weixin.exe" => ("微信", Some("Tencent Technology"), true, "wechat"),
@@ -160,7 +159,8 @@ fn build_identity(
         "nvidia overlay.exe" | "nvcontainer.exe" => {
             ("英伟达浮层服务", Some("NVIDIA Corporation"), true, "nvidia")
         }
-        "language_server.exe" | "antigravity.exe" => {
+        "antigravity.exe" => ("Antigravity IDE", Some("Google LLC"), true, "ai"),
+        "language_server.exe" | "language_server_windows_x64.exe" => {
             ("Antigravity 语言服务", Some("Google LLC"), true, "ai")
         }
         "clash-verge.exe" | "verge-mihomo.exe" | "mihomo.exe" | "sing-box.exe" => {

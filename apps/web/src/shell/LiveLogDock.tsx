@@ -107,31 +107,98 @@ export function LiveLogDock({
           )}
         </button>
 
-        {!expanded && newest && (
-          <div
-            className="hidden md:flex"
-            style={{
-              flex: 1,
-              minWidth: 0,
-              alignItems: "center",
-              gap: 10,
-              fontSize: 12,
-              color: "var(--text-secondary)",
-              overflow: "hidden",
-              whiteSpace: "nowrap",
-              textOverflow: "ellipsis",
-            }}
-          >
-            <span className="tabular">{formatClock(newest.timestampMs)}</span>
-            <span style={{ color: policyLabel(newest.policyAction, newest.proxyNode).colorVar, fontWeight: 600 }}>
-              {policyLabel(newest.policyAction, newest.proxyNode).title}
-            </span>
-            <span className="mono">{newest.process.name}</span>
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-              {newest.remoteHost}:{newest.remotePort} — {newest.serviceName}
-            </span>
-          </div>
-        )}
+        {!expanded && newest && (() => {
+          const pol = policyLabel(newest.policyAction, newest.proxyNode);
+          const liveBps = newest.rxBps + newest.txBps;
+          const pillBg =
+            newest.policyAction === "reject"
+              ? "var(--accent-reject-soft)"
+              : newest.policyAction === "direct"
+                ? "var(--accent-direct-soft)"
+                : newest.policyAction === "local"
+                  ? "var(--accent-local-soft)"
+                  : "var(--accent-rx-soft)";
+          return (
+            <button
+              type="button"
+              className="hidden md:flex"
+              onClick={() => onSelectLog(newest)}
+              title="点击展开此条实时流的完整解剖详情"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                alignItems: "center",
+                gap: 9,
+                padding: "3px 8px",
+                margin: "0 4px",
+                borderRadius: 6,
+                border: "none",
+                background: "transparent",
+                fontSize: 12,
+                color: "var(--text-secondary)",
+                overflow: "hidden",
+                whiteSpace: "nowrap",
+                cursor: "pointer",
+                textAlign: "left",
+                transition: "background-color 140ms ease",
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.background = "var(--bg-hover)";
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background = "transparent";
+              }}
+            >
+              <span className="tabular" style={{ color: "var(--text-muted)", flexShrink: 0 }}>
+                {formatClock(newest.timestampMs)}
+              </span>
+              <span
+                style={{
+                  color: pol.colorVar,
+                  background: pillBg,
+                  padding: "1px 6px",
+                  borderRadius: 4,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  flexShrink: 0,
+                }}
+              >
+                {pol.title}
+              </span>
+              <span className="mono" style={{ color: "var(--text-primary)", fontWeight: 500, flexShrink: 0 }}>
+                {newest.process.name}
+              </span>
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  color: "var(--text-secondary)",
+                  minWidth: 0,
+                }}
+              >
+                <span className="mono" style={{ fontSize: 11.5 }}>
+                  {newest.remoteHost}:{newest.remotePort}
+                </span>
+                <span style={{ margin: "0 6px", color: "var(--text-muted)" }}>→</span>
+                <span>{newest.serviceName}</span>
+              </span>
+              {liveBps > 0 && (
+                <span
+                  className="tabular"
+                  style={{
+                    marginLeft: "auto",
+                    flexShrink: 0,
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  {formatRate(liveBps, rateUnit)}
+                </span>
+              )}
+            </button>
+          );
+        })()}
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
           {filterProcess && (

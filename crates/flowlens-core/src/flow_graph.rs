@@ -68,7 +68,8 @@ impl FlowAggregator {
 
             let app_id = format!("app:{}", e.process.name.to_ascii_lowercase());
             let chan_id = format!("chan:{}", e.route_channel);
-            let svc_id = format!("svc:{}", e.service_name);
+            let svc_label = sankey_service_label(e);
+            let svc_id = format!("svc:{}", svc_label);
             let reg_label = if e.risk_level == RiskLevel::High {
                 format!("{} 异常外发", e.geo.country_name)
             } else {
@@ -102,7 +103,7 @@ impl FlowAggregator {
                 &mut svc_acc,
                 &svc_id,
                 SankeyColumn::Service,
-                &e.service_name,
+                &svc_label,
                 Some(e.category.label_zh().to_string()),
                 None,
                 Some(e.category),
@@ -336,6 +337,18 @@ impl FlowAggregator {
     }
 }
 
+fn sankey_service_label(e: &TrafficLogEntry) -> String {
+    if e.category == SemanticCategory::LocalNetwork || e.service_name.starts_with("本机服务 :") {
+        return match e.remote_port {
+            7890 | 7897 | 1080 | 10808 | 10809 => "本地代理监听端口".to_string(),
+            17920 => "FlowLens 本地引擎".to_string(),
+            80 | 443 | 3000 | 5173 | 8000 | 8080 => e.service_name.clone(),
+            _ => "本机环回与 IPC".to_string(),
+        };
+    }
+    e.service_name.clone()
+}
+
 struct NodeAcc {
     label: String,
     subtitle: Option<String>,
@@ -546,5 +559,29 @@ mod tests {
         assert_eq!(arcs[0].target_host, "api.github.com");
         assert_eq!(arcs[0].rx_bps, 3_000_000);
         assert_eq!(arcs[0].tx_bps, 500_000);
+    }
+
+    #[test]
+    fn collapses_ephemeral_local_ipc_ports_in_sankey_service_column() {
+        let mut agg = FlowAggregator::new();
+        let mut f1 = mk_flow(1, 1200, 300);
+        f1.category = SemanticCategory::LocalNetwork;
+        f1.service_name = "本机服务 :55712".to_string();
+        f1.remote_port = 55712;
+
+        let mut f2 = mk_flow(2, 900, 100);
+        f2.category = SemanticCategory::LocalNetwork;
+        f2.service_name = "本机服务 :45960".to_string();
+        f2.remote_port = 45960;
+
+        let (graph, _, _) = agg.build_frame_components(1700000000000, &[f1, f2]);
+        let svc_nodes: Vec<_> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.column == SankeyColumn::Service)
+            .collect();
+        assert_eq!(svc_nodes.len(), 1);
+        assert_eq!(svc_nodes[0].label, "本机环回与 IPC");
+        assert_eq!(svc_nodes[0].rx_bps, 2100);
     }
 }

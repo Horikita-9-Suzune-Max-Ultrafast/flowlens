@@ -4,6 +4,23 @@ All notable changes to **FlowLens** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **四段式流向河（`SankeyRiverLens`）光学仪表盘全面重构**：
+  - 反转列宽与河道比例（`--sankey-col-w: clamp(178px, 17.8vw, 234px)`），释放 3 条 `120–160px` 宽阔丝带河道，彻底消除窄缝垂直线团；稀疏列自动垂直均匀分布（`space-evenly`）拉平跨列连线斜率。
+  - 新增纯几何布局与命中引擎 `apps/web/src/utils/sankeyLayout.ts`（含单元测试 `sankeyLayout.test.ts`）：按对端节点 Y 坐标排序出/入端口并分配互不重叠端口区间，绘制闭环填充贝塞尔丝带与 `0.75–1.2px` 光学边界高光。
+  - 以沿贝塞尔一阶导数切线对齐、首尾柔和渐隐的纤细光纤光彗取代粗描边圆点；新增严格有向端到端悬停路径追踪（仅单向上下游扩散）与画布丝带直接悬停/点击 Tooltip。
+  - 升级光学微点阵底板（`--bg-stage`）、四列语义图标微盒、卡片底缘 `2px` 流量占比丝带、顶部吸顶 4 阶段表头栏与「隐藏零速」一键开关，并修复深色模式中性 `color-mix` 偏色问题。
+- **全局壳体与视觉一致性精修**：
+  - 左侧导航激活项新增 `2.5px` 钴蓝精密指示条；`TopBar` 遥测读数组加入竖向分割线；`AppRankingLens` 统一采用语义圆角图标微盒。
+  - `LiveLogDock` 去除长破折号并支持单行实时预览点击直达右侧流量解剖抽屉；同步刷新 `docs/assets/` 实机视觉画廊截图。
+
+### Fixed
+- **后端进程重名消歧与随机本机 IPC 端口降噪**：
+  - `proc_inspector.rs` 区分 `Antigravity.exe`（`Antigravity IDE`）与 `language_server.exe`（`Antigravity 语言服务`），区分 `msedge.exe` 与 `msedgewebview2.exe`（`Edge WebView2`）。
+  - `flow_graph.rs` 在桑基服务列将随机高位本机环回 IPC 端口归并为单一「本机环回与 IPC」（保留日志中心与详情抽屉中的完整原始端口），并补充单元测试。
+
 ## [0.3.0] - 2026-12-10
 
 ### Added
